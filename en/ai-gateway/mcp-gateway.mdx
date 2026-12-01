@@ -624,7 +624,7 @@ The gateway answers an unauthorized request with a standard `WWW-Authenticate` h
 - **Identity provider.** The client registers with the identity provider and gets a token there. The `aud` claim of the token must contain the canonical resource. Some identity providers ignore the `resource` parameter. For example, Keycloak needs an Audience mapper that adds the canonical resource to `aud`. The gateway verifies the JWT locally with the keys (JWKS) of the provider. It reads the token only from the `Authorization` header. It does not accept an opaque token from the provider. The gateway does not read roles from the `scope` claim, and it does not read an array in `scp`.
 
 :::note
-Client ID metadata documents (CIMD) and dynamic client registration (DCR) are not in this release. The metadata does not advertise them (`client_id_metadata_document_supported` is absent), and a `client_id` in the form of an https URL is refused as an unregistered client (`invalid_client`). With an identity provider, the provider registers the client. At the Apinizer authorization server, the client is an API client that you create beforehand: a confidential client for a machine client, and a public client for browser login.
+With an identity provider, the provider registers the client. At the Apinizer authorization server, the client is an API client that you create beforehand: a confidential client for a machine client, and a public client for browser login. Clients can also register themselves at the Credential AS. See [Accepted clients](#accepted-clients).
 :::
 
 #### Scopes and tool access
@@ -653,6 +653,108 @@ For a Standard profile call, the traffic log carries the user and the client of 
 The result class of a tool call (`mcprc`) is separate. See [Logging and Analytics](#logging-and-analytics). A Limit Plan can use the OAuth client with the context value **OAuth Client ID (standard MCP token)**. The user stays the authenticated identity, so the user chain of the Limit Plan works as for other proxies.
 
 In the Standard profile, the prerequisites panel on the **Routing** tab shows the canonical resource, the authorization server (issuer) and the **Browser login (authorization_code)** row. The row reports one of three states: on (users of the identity source of the policy sign in on the login page), available (you turn it on in the API client of each application), or not offered by this authorization server.
+
+#### Accepted clients
+
+The **Accepted clients** section is in the **Routing Settings** drawer (select **Configure** on the **Routing** tab), under the **Client Authentication Profile** selection. It appears only with the **Standard MCP OAuth** profile. It sets which MCP clients can connect, and who the caller is.
+
+| Setting | Effect |
+|---|---|
+| **Registered Client ID required** | On: only clients that you registered in Apinizer (a Client ID) can connect. Off: a client such as Claude or ChatGPT connects with the gateway address alone and registers itself. |
+| **Client ID metadata documents** | The ID of the client is the https address of its metadata document, for example the address that Claude uses. The gateway reads the document and caches it for 10 minutes. The gateway needs outbound access to that address. |
+| **Allowed hosts** | Only clients whose metadata document is on one of these hosts can connect. If the list is empty, any https host is allowed. |
+| **Dynamic client registration** | The client registers itself at `<issuer>/register` of the `/credential` authorization server (RFC 7591). It gets a Client ID and no secret, so it is a public client. The gateway accepts 10 registrations each minute from one client address. |
+| **Caller identity** | **Apinizer account** or **Backend sign-in**. See below. |
+
+The metadata document, allowed hosts and dynamic registration settings apply only when **Registered Client ID required** is off. The **Routing** tab header shows the result, for example **Registered Client ID required: Yes** and the caller identity.
+
+Default values:
+
+- Every existing gateway keeps **Registered Client ID required** on. Behavior does not change.
+- A gateway that you create with APIops also has it on.
+- A gateway that you create on the screen has it off. This covers **Create**, the MCP Gateway wizard and the action that creates an MCP Gateway from an API proxy.
+
+:::warning[Registration does not give access]
+A client that registers itself gets no access by registering. It must still sign in, and the rule of this gateway decides. Change the **Accepted clients** rule to stop such clients.
+:::
+
+##### Caller identity
+
+- **Apinizer account.** The caller signs in on the Apinizer login page, as before. The page shows the application name and the return address. The sign-in is also the consent of the person.
+- **Backend sign-in.** The `/credential` authorization page shows no Apinizer login form. The browser goes to the sign-in page of the backend server of the gateway. The sign-in at the backend server is the identity of the connection. For example, with TCMB EVDS, the person enters only the 8-digit EVDS API key.
+
+**Backend sign-in** has these conditions:
+
+- The gateway uses the **Standard MCP OAuth** profile and the OAuth2 authentication policy (opaque tokens). The JWT policy is not supported.
+- The gateway has exactly one backend server that uses the **OAuth2 Authorization Code** authentication type with **Each caller signs in**. The gateway can have other backend servers.
+
+Each connection has its own backend token. Nothing is shared between connections. The client holds only an Apinizer token. The gateway never passes a backend token to the client.
+
+If these conditions are not met, **Save** shows one of these errors: the metadata document host is not a host name, the profile is not Standard MCP OAuth, or the gateway does not have exactly one backend server with OAuth2 Authorization Code and Each caller signs in.
+
+##### Consent page
+
+A client that registered itself (metadata document or dynamic registration) must get the consent of the person. The consent page is shown each time such a client connects to a gateway with **Backend sign-in**. It shows:
+
+- a sentence that names the application and the gateway,
+- **Sign-in page**: the host where the person signs in,
+- **Returns to**: where the browser returns after the sign-in,
+- **Requested access**: the scope of the backend server (shown only when the backend server has a scope),
+- a note that the application registered itself and must be allowed only if the person started the connection.
+
+The buttons are **Allow** and **Cancel**. The page has an English and a Turkish version, and you can switch between them. It opens in English, and in Turkish when the client sends `ui_locales=tr`. A client that you registered in Apinizer goes to the backend sign-in directly.
+
+With **Apinizer account**, the login page replaces the consent page.
+
+##### Client Registration tab
+
+The **Client Registration** tab lists the clients that registered themselves and got a token for this gateway.
+
+| Column | Meaning |
+|---|---|
+| Name | The name that the client gave. |
+| Registration | **Dynamic registration** or **Metadata document**. |
+| Client ID | The ID of the client. |
+| Returns to | The host that the browser returns to. |
+| Environment | The environment of the connection. |
+| Last used | The last time the client got an authorization code for this gateway. The gateway writes it when a connection is made, not on every request. |
+| Registered | The registration time. |
+
+**Revoke** needs the manage permission. It does this:
+
+- It ends all connections of the client to this gateway. A stored (opaque) access token stops at once. A JWT access token works until it expires, at most 1 hour. Refresh tokens stop.
+- It deletes the backend sign-ins of those connections.
+- It writes an audit record, **OAuth client access revoked**.
+
+The client can connect again, with consent. To stop such clients, change the **Accepted clients** rule.
+
+The system deletes a registration that nobody used for 90 days. It deletes a registration that never got an authorization code after 7 days.
+
+##### Token lifetimes
+
+A client that registered itself gets an access token for 1 hour and a refresh token for 30 days. With **Backend sign-in**, a refresh works only while the backend sign-in of the connection is connected. If it is not, the client connects again.
+
+##### Authorization server metadata
+
+The metadata of `/credential` advertises `registration_endpoint` and `client_id_metadata_document_supported` only while a deployed gateway of the environment accepts such clients.
+
+##### APIops
+
+APIops has no new endpoint. The `mcpRouting` object of the API proxy JSON has an `acceptedClients` object with these fields: `registeredOnly`, `metadataDocuments`, `metadataDocumentHosts`, `dynamicRegistration` and `callerIdentity` (`APINIZER_ACCOUNT` or `BACKEND_SIGNIN`). If the object is missing, the gateway requires a registered Client ID and uses the Apinizer account.
+
+##### Example: TCMB EVDS behind the gateway
+
+The backend is the TCMB EVDS MCP server. The client knows only the gateway address.
+
+1. Create an MCP Gateway in **Passthrough** mode. Add one backend server with the **OAuth2 Authorization Code** authentication type and **Each caller signs in**.
+2. Add the OAuth2 authentication policy (**Manage From ACL**, browser login on). In **Routing Settings**, select **Standard MCP OAuth** under **Client Authentication Profile**.
+3. Open **Accepted clients**. Turn **Registered Client ID required** off. Select **Backend sign-in** as the caller identity. Save and deploy.
+4. In the MCP client, enter only the gateway address.
+5. The client registers itself. The browser shows the consent page. Select **Allow**.
+6. The browser opens the EVDS sign-in page. Enter the EVDS key.
+7. The client returns to the gateway with an Apinizer token and lists the EVDS tools.
+
+To end this connection, select **Revoke** on the **Client Registration** tab.
 
 Step-by-step examples: [MCP Gateway Sign-In with Keycloak](/en/tutorials/ai-proxy-scenarios/mcp-gateway-keycloak-oauth-sign-in) (external identity provider) and [MCP Gateway Browser Sign-In Without Keycloak](/en/tutorials/ai-proxy-scenarios/mcp-gateway-browser-sign-in) (Apinizer authorization server).
 
