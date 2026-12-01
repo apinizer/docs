@@ -1,6 +1,6 @@
 ---
 title: "Delete API Proxy"
-description: "Deletes an API proxy from a project. The API proxy is permanently removed and automatically undeployed from all environments."
+description: "Deletes an API proxy from a project. Apinizer undeploys the API proxy from its environments first. If a gateway does not confirm the undeploy, the API proxy is not deleted and the call answers 409."
 ---
 
 ## Endpoint
@@ -36,7 +36,9 @@ Authorization: Bearer YOUR_TOKEN
 
 ### Query Parameters
 
-None
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| force | boolean | No | false | Deletes the API proxy even when a gateway does not confirm its undeploy. Without it, such a delete answers `409` and the API proxy stays. With it, Apinizer deletes the API proxy and writes a warning to the log and an audit record. A gateway that did not confirm the undeploy keeps serving the API proxy until it restarts. |
 
 ### Request Body
 
@@ -103,11 +105,76 @@ This endpoint does not require a request body.
 ```
 
 
+### Error Response (409 Conflict)
+
+A gateway did not confirm the undeploy, so Apinizer did not delete the API proxy. This happens when a pod is unreachable, a gateway returns an error, or no pod confirms. A stopped gateway (0 replicas) and an environment without a deploy address do not cause it.
+
+```json
+{
+  "status": "FAILURE",
+  "errorKey": "lifecycleConflict",
+  "message": "error.lifecycleConflict",
+  "params": {
+    "reason": "apiProxy.deleteUndeployFailed",
+    "project": "MyProject",
+    "apiProxy": "petstore-api",
+    "deploymentResult": {
+      "success": false,
+      "detailList": [
+        {
+          "envName": "production",
+          "success": false,
+          "detailList": [
+            {
+              "envName": "production",
+              "podName": "worker-0",
+              "podIp": "10.0.0.11",
+              "success": true,
+              "detail": "Undeployed",
+              "responseTime": 120
+            },
+            {
+              "envName": "production",
+              "podName": "worker-1",
+              "podIp": "10.0.0.12",
+              "success": false,
+              "detail": "Connection refused",
+              "responseTime": 3000
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "correlationId": "7f1c9e2a-8f43-4d2e-9a11-6b5d0c3e2f77"
+}
+```
+
+#### Response Fields
+
+| Field | Description |
+|-------|-------------|
+| errorKey | `lifecycleConflict`. Branch on this. See the [Common Contract](/api-reference/apiops-common-contract#error-response). |
+| params.reason | `apiProxy.deleteUndeployFailed`. |
+| params.project | Project name |
+| params.apiProxy | API proxy name |
+| params.deploymentResult | The undeploy result. `detailList` has one row for each environment, and each environment row has one row for each pod. Each row has `envName`, `success` and `detail`. A pod row also has `podName`, `podIp` and `responseTime`. |
+
+The pods that confirmed the undeploy stay undeployed. Retry the call when the gateways are reachable, or send `force=true`.
+
 ## cURL Example
 
 ```bash
 curl -X DELETE \
   "https://demo.apinizer.com/apiops/projects/MyProject/apiProxies/petstore-api/" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+Delete although a gateway does not confirm the undeploy:
+
+```bash
+curl -X DELETE \
+  "https://demo.apinizer.com/apiops/projects/MyProject/apiProxies/petstore-api/?force=true" \
   -H "Authorization: Bearer YOUR_TOKEN"
 ```
 
@@ -118,8 +185,9 @@ This endpoint does not require a request body.
 ## Notes and Warnings
 
 - **Permanent Deletion**: API Proxy deletion is permanent and cannot be undone
-- **Automatic Undeployment**: The API proxy is undeployed from every running environment, not only from the environments its deployment record marks as deployed. This also removes a route that an earlier inconsistency may have left behind on a Gateway Worker; environments that do not know the API Proxy simply ignore the request
-- **Deletion is never blocked by undeployment**: The database records are removed and committed first, and the undeploy calls are made afterwards on a best-effort basis. If an environment is unreachable the deletion still stands and the request does not fail
+- **Automatic Undeployment**: Apinizer sends the undeploy first, to every environment that has the API proxy, not only to the environments its deployment record marks as deployed. This also removes a route that an earlier inconsistency may have left behind on a Gateway Worker
+- **Deletion needs the undeploy confirmation**: Apinizer deletes the record only when the pods of every such environment confirm the undeploy. If one environment does not confirm, the call answers `409` and the record stays. The environments that confirmed keep the API proxy undeployed. A stopped gateway (0 replicas) and an environment without a deploy address do not block the delete. If no pod has the API proxy, Apinizer deletes the record when the pods confirm
+- **Breaking change in 2027.01.0**: Before, this call answered `200` and deleted the record even when an undeploy failed. Handle `409` in your CI/CD scripts: retry, or send `force=true`
 - **Dependencies**: Ensure no other resources depend on the API proxy before deletion
 - **Policies**: All policies associated with the API proxy are also deleted
 - **Case Sensitivity**: API Proxy names are case-sensitive
