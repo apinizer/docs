@@ -946,6 +946,15 @@ const sidebars: SidebarsConfig = {
         },
         {
           "type": "category",
+          "label": "Governance",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "governance/get-deploy-gate-check"
+          ]
+        },
+        {
+          "type": "category",
           "label": "Reports",
           "collapsed": true,
           "collapsible": true,

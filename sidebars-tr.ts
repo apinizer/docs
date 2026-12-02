@@ -775,6 +775,15 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Yönetişim",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-yonetisimi"
+      ]
+    },
+    {
+      "type": "category",
       "label": "API Promotion",
       "collapsed": false,
       "collapsible": true,

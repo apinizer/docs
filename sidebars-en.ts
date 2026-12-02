@@ -778,6 +778,15 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Governance",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-governance"
+      ]
+    },
+    {
+      "type": "category",
       "label": "API Promotion",
       "collapsed": false,
       "collapsible": true,
