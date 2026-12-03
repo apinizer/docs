@@ -638,7 +638,6 @@ const sidebars: SidebarsConfig = {
         "admin/hesap-ayarlari",
         "admin/user-access-management/kullanicilar",
         "admin/user-access-management/takimlar",
-        "admin/user-access-management/profilim",
         "admin/user-access-management/rol-yetki-detaylari",
         "admin/user-access-management/yetkilendirme-matrisi",
         "admin/user-access-management/rol"
@@ -771,6 +770,15 @@ const sidebars: SidebarsConfig = {
         "admin/audit-compliance/test-konsol-denetim-kayitlari",
         "admin/audit-compliance/application-logs",
         "admin/audit-compliance/uygulama-logu-temizleme-gorevleri"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Yönetişim",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-yonetisimi"
       ]
     },
     {

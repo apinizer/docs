@@ -642,7 +642,6 @@ const sidebars: SidebarsConfig = {
         "admin/user-access-management/roles",
         "admin/user-access-management/users",
         "admin/user-access-management/teams",
-        "admin/user-access-management/my-profile",
         "admin/user-access-management/role-permission-details",
         "admin/user-access-management/authorization-matrix"
       ]
@@ -774,6 +773,15 @@ const sidebars: SidebarsConfig = {
         "admin/audit-compliance/test-console-audit-records",
         "admin/audit-compliance/application-log-cleanup-tasks",
         "admin/audit-compliance/application-logs"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Governance",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-governance"
       ]
     },
     {
