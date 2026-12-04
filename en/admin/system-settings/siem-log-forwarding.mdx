@@ -1,30 +1,31 @@
 ---
 title: "SIEM & Log Forwarding"
-description: "You can forward Apinizer audit, session, token, application, API security, API access and portal events to your SIEM, decide per destination which events are sent and in which payload format, and apply a privacy profile and a size limit."
+description: "You can forward Apinizer audit, session, token, application, API security, API access and portal events to your SIEM, decide which events each destination receives in which payload format, and apply a privacy profile and a size limit."
 ---
 
 import {Frame} from '@site/src/components/Frame';
 
-:::info
+The **SIEM & Log Forwarding** screen decides which destinations receive Apinizer events, in which format, and which events are kept in the Apinizer database.
 
-Reach this screen by following **Administration → System Settings → SIEM & Log Forwarding**. Only users with the **Administrator (Admin)** role can open it. Every **Save** on this screen deploys the change to all environments immediately.
-
-:::
+- **Where to open it:** **Administration** › **System Settings** › **SIEM & Log Forwarding**. The **Go to SIEM & Log Forwarding** link on the [General Settings](/en/admin/system-settings/global-configuration) screen opens it too.
+- **Who can open it:** System administrators only.
+- **Saving:** Every **Save** stores the change and deploys it to all environments.
 
 ## Overview
 
-Apinizer's configuration database is the **system of record** for audit, session, token and application events. Whatever you forward to a SIEM is a **copy**, produced for correlation, alerting and long-term archiving on your side.
+The Apinizer database is the system of record for audit, session, token and application records. Everything forwarded to a SIEM is a **copy**, made for correlation, alerting and archiving.
 
-The delivery contract is **best effort**:
+Delivery is **best effort**:
 
-- Events are handed to the connector on the path that produced them; the connector buffers and sends them.
-- When a connector's queue is full, events are dropped rather than blocking the request that produced them.
-- Over UDP and plain TCP syslog, "delivered" cannot be observed. For that reason the test button reports **Queued**, not **Sent**, for syslog destinations.
-- Nothing is retried from a durable outbox. If the SIEM was unreachable, the record is still in the Apinizer database — it is not in your SIEM. The one exception is a destination with a **Backup database connection**: the SIEM Audit and SIEM Token records it could not send are written to that database, and you can send them again from the [Migrate Unsent Logs](/en/analytic/transfer-unsent-api-traffic-logs) screen.
+- The event is handed to the connector on the flow that produced it; the connector buffers and sends it.
+- When the connector's queue is full, the event is dropped. The request that produced it is not held.
+- Over UDP and plain TCP syslog, delivery cannot be confirmed. That is why a test event on a Syslog destination reports **Queued for delivery**.
+- There is no durable outbox and no retry. A record that did not reach the SIEM stays in the Apinizer database but does not reach the SIEM later.
+- The one exception is a destination with a **Failover** connection: Audit and Token records that cannot be sent go to the failover connection. When the failover is a database connection, they can be sent again from the [Migrate Unsent Logs](/en/analytic/transfer-unsent-api-traffic-logs) screen.
 
 :::warning
 
-Do not design a compliance control that depends on the SIEM copy alone. Query the Apinizer database (Audit Records, Login Records, Token Requests, Application Logs) when you need the authoritative answer, and use the SIEM copy for correlation and alerting.
+Do not base a compliance control on the SIEM copy alone. For a definitive answer, query the records in the Apinizer database (Audit Records, Login Records, Token Requests, Application Logs); use the SIEM copy for correlation and alerting.
 
 :::
 
@@ -32,204 +33,231 @@ Do not design a compliance control that depends on the SIEM copy alone. Query th
 
 ### Streams
 
-A **stream** is one family of events; the screen calls it a **data type**. Each stream has its own producer, its own collection in the Apinizer database, its own event types and its own way of deriving an outcome.
+A **stream** is one family of events; the screen calls it a **data type**. Each stream has its own producer, its own collection in the Apinizer database, its own event types and its own outcome rule.
 
 | Stream | What it records | Apinizer database collection | Event types | Outcome |
 |---|---|---|---|---|
-| **Audit** | Administrative changes, Management Console requests, rejected requests, sensitive-access events (secret disclosure, package export, API token lifecycle, PII unmask), and operation events (deployments, promotion executions, ACL grants and revokes) | `audit_event` | `ENTITY`, `MANAGER_REQUEST`, `ACCESS_DENIED`, `SECRET_REVEALED`, `EXPORT`, `API_TOKEN_CREATED`, `API_TOKEN_REVOKED`, `PII_UNMASK`, `DEPLOY`, `UNDEPLOY`, `PROMOTION_REQUESTED`, `PROMOTION_APPROVED`, `PROMOTION_REJECTED`, `PROMOTION_STARTED`, `PROMOTION_EXECUTED`, `PROMOTION_CANCELLED`, `ACL_GRANT`, `ACL_REVOKE`, `PROJECT_DELETED` | `SUCCESS`, `FAILURE`, `DENIED` |
-| **Session** | Management Console and API Portal sign-in, sign-out, token refresh, lockout, and the password lifecycle of a locally managed user | `persistent_audit_event` | `LOGIN_SUCCESS`, `LOGIN_FAILURE`, `LOGOUT`, `TOKEN_REFRESH_SUCCESS`, `TOKEN_REFRESH_FAILURE`, `ACCOUNT_LOCKED`, `PASSWORD_CHANGED`, `PASSWORD_CHANGE_REQUIRED`, `PASSWORD_POLICY_VIOLATION`, `LDAP_AUTHORITY_GRANTED`, `LDAP_AUTHORITY_REVOKED`, `LDAP_AUTHORITY_REVOKE_SKIPPED_LAST_ADMIN` (a system authority granted or revoked by LDAP group mapping; a revoke skipped because the user is the last administrator) | derived from the event type; `ACCOUNT_LOCKED` is `DENIED`, `LOGIN_FAILURE`, `TOKEN_REFRESH_FAILURE` and `PASSWORD_POLICY_VIOLATION` are `FAILURE`, the rest are `SUCCESS` |
-| **Token** | Token issuance, refresh and rejection on the Gateway | `log_tokentraffic` | `TOKEN_ISSUED`, `TOKEN_REFRESHED`, `TOKEN_REJECTED`, `TOKEN_REQUEST` (a token-family request that is neither an issued token nor a refusal, for example the browser login page) | `SUCCESS` when there is no error and the HTTP status is below 400, `FAILURE` when there is an error or the status is 400 or above; authentication errors and the statuses 401 and 403 are `DENIED` |
-| **Application** | Component logs from the Management Console, Gateway, Cache and Integration modules | `apinizer_log` | `LOG.TRACE` … `LOG.ERROR` | `WARN` and `ERROR` are `FAILURE`, everything else `SUCCESS` |
-| **API Security** | Gateway requests blocked by a policy or failed with an error, across HTTP, gRPC and WebSocket traffic | `log_apisecurityevent` | `AUTHENTICATION`, `AUTHORIZATION`, `QUOTA`, `THROTTLING`, `VALIDATION`, `IP_SECURITY`, `THREAT`, `ROUTING`, `GATEWAY`, `OTHER` | `DENIED` when the request was blocked, `FAILURE` when it errored |
-| **API Access** | **Every** request that passes through the Gateway — successful ones included — as bodiless metadata, across HTTP, gRPC and WebSocket traffic | `log_apiaccess` | the same ten categories as API Security | `SUCCESS` when the request completed, `DENIED` when it was blocked, `FAILURE` when it errored |
-| **Portal** | The API Portal's own domain events — an application registered or removed, a subscription requested/approved/rejected/cancelled, an organization membership or join request managed, a support ticket opened, a personal API access token created or revoked | `audit_event` (the same collection as Audit — see [Portal Events](/en/admin/audit-compliance/audit-records#portal-events)) | `PORTAL_APP_CREATED`, `PORTAL_APP_DELETED`, `PORTAL_SUBSCRIPTION_REQUESTED`, `PORTAL_SUBSCRIPTION_APPROVED`, `PORTAL_SUBSCRIPTION_REJECTED`, `PORTAL_SUBSCRIPTION_CANCELLED`, `PORTAL_ORG_MEMBER_INVITED`, `PORTAL_ORG_MEMBER_ADDED`, `PORTAL_ORG_MEMBER_ROLE_CHANGED`, `PORTAL_ORG_MEMBER_REMOVED`, `PORTAL_ORG_JOIN_REQUESTED`, `PORTAL_ORG_JOIN_APPROVED`, `PORTAL_ORG_JOIN_REJECTED`, `PORTAL_TICKET_CREATED`, `PORTAL_API_TOKEN_CREATED`, `PORTAL_API_TOKEN_REVOKED` | `SUCCESS`, `FAILURE`, `DENIED` |
+| **Audit** | Administrative changes, Management Console requests, denied requests, sensitive-access events (secret reveal, export, API token lifecycle, PII unmask, log search/view/export, DB-2-API SQL try), OAuth connection events and operational events (deployment, API Promotion lifecycle, ACL grant/revoke, project deletion) | `audit_event` | `ENTITY`, `MANAGER_REQUEST`, `ACCESS_DENIED`, `SECRET_REVEALED`, `EXPORT`, `API_TOKEN_CREATED`, `API_TOKEN_REVOKED`, `PII_UNMASK`, `DEPLOY`, `UNDEPLOY`, `PROMOTION_REQUESTED`, `PROMOTION_APPROVED`, `PROMOTION_REJECTED`, `PROMOTION_STARTED`, `PROMOTION_EXECUTED`, `PROMOTION_CANCELLED`, `ACL_GRANT`, `ACL_REVOKE`, `PROJECT_DELETED`, `LOG_SEARCHED`, `LOG_VIEWED`, `LOG_EXPORTED`, `DB_TO_API_TRIED`, `OAUTH_SIGNIN_STARTED`, `OAUTH_SIGNIN_DISCONNECTED`, `OAUTH_CLIENT_ACCESS_REVOKED` | `SUCCESS`, `FAILURE`, `DENIED` |
+| **Session** | Management Console and API Portal sign-in, sign-out, token refresh, account lockout and password events; system authorities granted and revoked through LDAP group mapping | Management Console: `persistent_audit_event`, API Portal: `portal_login_logs` | Management Console: `LOGIN_SUCCESS`, `LOGIN_FAILURE`, `LOGOUT`, `TOKEN_REFRESH_SUCCESS`, `TOKEN_REFRESH_FAILURE`, `ACCOUNT_LOCKED`, `PASSWORD_CHANGED`, `PASSWORD_CHANGE_REQUIRED`, `PASSWORD_POLICY_VIOLATION`, `LDAP_AUTHORITY_GRANTED`, `LDAP_AUTHORITY_REVOKED`, `LDAP_AUTHORITY_REVOKE_SKIPPED_LAST_ADMIN`. API Portal: `PORTAL_LOGIN_SUCCESS`, `PORTAL_LOGIN_FAILURE`, `PORTAL_LOGOUT`, `PORTAL_ACCOUNT_LOCKED`, `PORTAL_ACCOUNT_UNLOCKED`, `PORTAL_PASSWORD_CHANGED`, `PORTAL_PASSWORD_CHANGE_REQUIRED`, `PORTAL_PASSWORD_RESET_REQUESTED`, `PORTAL_PASSWORD_POLICY_VIOLATION`, `PORTAL_ACCOUNT_DISABLED` | Derived from the type name: `ACCOUNT_LOCKED` and types ending in `_LOCKED` or `_DENIED` are `DENIED`; types ending in `_FAILURE` or `_VIOLATION` are `FAILURE`; the rest are `SUCCESS` |
+| **Token** | Token issue, refresh and rejection on the Gateway | `log_tokentraffic` | `TOKEN_ISSUED`, `TOKEN_REFRESHED`, `TOKEN_REJECTED`, `TOKEN_REQUEST` (requests that neither issue nor reject a token, such as the browser sign-in page) | `SUCCESS` when the HTTP status is below 400 and there is no error; authentication errors and 401 and 403 are `DENIED`; other errors are `FAILURE` |
+| **Application** | Component logs of the Management Console and the Gateway | `apinizer_log` | `LOG.TRACE` … `LOG.ERROR` | `FAILURE` for `WARN` and `ERROR`, otherwise `SUCCESS` |
+| **API Security** | HTTP, gRPC and WebSocket requests the Gateway blocked or that failed; successful requests are not recorded | `log_apisecurityevent` | `AUTHENTICATION`, `AUTHORIZATION`, `QUOTA`, `THROTTLING`, `VALIDATION`, `IP_SECURITY`, `THREAT`, `ROUTING`, `GATEWAY`, `OTHER` | Blocked request `DENIED`, failed request `FAILURE` |
+| **API Access** | **Every** request through the Gateway, successful ones included; metadata only, no body | `log_apiaccess` | The same ten categories as API Security | Completed request `SUCCESS`, blocked `DENIED`, failed `FAILURE` |
+| **Portal** | API Portal domain events: app registration/deletion, subscription request/approval/rejection/cancellation, organization membership and join requests, support tickets, personal API access tokens | `audit_event` (the same collection as Audit; see [Portal Events](/en/admin/audit-compliance/audit-records#portal-events)) | `PORTAL_APP_CREATED`, `PORTAL_APP_DELETED`, `PORTAL_SUBSCRIPTION_REQUESTED`, `PORTAL_SUBSCRIPTION_APPROVED`, `PORTAL_SUBSCRIPTION_REJECTED`, `PORTAL_SUBSCRIPTION_CANCELLED`, `PORTAL_ORG_MEMBER_INVITED`, `PORTAL_ORG_MEMBER_ADDED`, `PORTAL_ORG_MEMBER_ROLE_CHANGED`, `PORTAL_ORG_MEMBER_REMOVED`, `PORTAL_ORG_JOIN_REQUESTED`, `PORTAL_ORG_JOIN_APPROVED`, `PORTAL_ORG_JOIN_REJECTED`, `PORTAL_TICKET_CREATED`, `PORTAL_API_TOKEN_CREATED`, `PORTAL_API_TOKEN_REVOKED` | `SUCCESS`, `FAILURE`, `DENIED` |
 
 :::info
-Portal sign-ins and sign-outs are **not** part of the Portal stream — they are Session events, physically recorded in a separate collection, `portal_login_logs`, rather than `persistent_audit_event`. A `PORTAL_LOGIN_SUCCESS`, `PORTAL_LOGIN_FAILURE`, `PORTAL_LOGOUT`, `PORTAL_ACCOUNT_LOCKED`, `PORTAL_ACCOUNT_UNLOCKED`, `PORTAL_PASSWORD_CHANGED`, `PORTAL_PASSWORD_CHANGE_REQUIRED`, `PORTAL_PASSWORD_RESET_REQUESTED`, `PORTAL_PASSWORD_POLICY_VIOLATION` or `PORTAL_ACCOUNT_DISABLED` event type on the **Session** row above carries `source.component: PORTAL` and `data.portalId`, so a rule can select or exclude portal sign-ins without touching Management Console ones — see [API Portal Login Logs](/en/api-portal/login-logs#event-types-and-reason-codes) for the full catalog (ten types in all). `PORTAL_ACCOUNT_DISABLED` is written only by the [inactive-account job](/en/api-portal/api-portal-settings#security) so far; `PORTAL_ACCOUNT_UNLOCKED` only by an administrator's explicit **Unlock** on [Accounts/Developers](/en/api-portal/accounts-developers#actions) — a lock that simply expires on its own writes no event of its own, the sign-in row that follows says what happened.
-:::
 
-:::warning The API Access stream is the high-volume one
+API Portal sign-ins and sign-outs belong to the **Session** stream, not the **Portal** stream. They carry `source.component: PORTAL` and `data.portalId`, so a rule can select or exclude portal sign-ins without touching Management Console sign-ins. For what each type means, see [API Portal Login Records](/en/api-portal/login-logs#event-types-and-reason-codes).
 
-API Access produces **one event per request**, so it grows at the rate of your traffic rather than at the rate of your incidents. Two settings govern it:
-
-- **Local storage** — whether the events are written to the `log_apiaccess` collection at all, with the **Store in the Apinizer database** switch on the API Access row of the data type table. It is **off by default**. Turning it on asks for confirmation, because from that moment every request costs a database write.
-- **Sending to a destination** — the stream reaches a destination only when you add that destination with **Add destination** on the API Access row.
-
-Before you turn local storage on, set a short retention for the collection — **3 to 7 days** is the recommendation — from the **API Access Events** row on [Application Log Cleanup Tasks](/en/admin/audit-compliance/application-log-cleanup-tasks). Consider [sampling](#sampling) the rule that forwards it.
+- `PORTAL_ACCOUNT_DISABLED` is written only by the [inactive-account job](/en/api-portal/api-portal-settings#security).
+- `PORTAL_ACCOUNT_UNLOCKED` is written only when an administrator uses **Unlock** on the [Accounts/Developers](/en/api-portal/accounts-developers#actions) screen. No event is written when a lock expires on its own.
 
 :::
 
-:::info Blocked and failed requests reach two streams
+:::warning[API Access is a high-volume stream]
 
-A request that a policy blocks or that ends in an error produces **both** an API Security event and an API Access event — the two streams overlap on purpose, so that a destination can subscribe to security incidents without the traffic, or to the traffic without duplicating incidents.
+The API Access stream produces **one event per request**; its volume grows with your traffic. Two settings govern it:
 
-If you forward both streams to the same destination, set **Outcomes** to `Success` on the API Access rule. The API Security rule then carries the blocked and failed requests and the API Access rule carries only the successful ones, and nothing is counted twice.
+- **Local storage:** Whether events are written to the `log_apiaccess` collection. **Off by default.** Turning it on asks for confirmation.
+- **Forwarding:** The stream reaches a destination only when you add that destination with **Add destination** on the API Access row. Local storage is not needed.
+
+Before turning local storage on, set a short retention on the **API Access Events** row of [Application Log Purge Jobs](/en/admin/audit-compliance/application-log-cleanup-tasks) (**3-7 days** recommended). Consider [sampling](#sampling) in the rule that forwards the stream too.
 
 :::
 
-Full traffic logs — the ones with request and response payloads — are still a separate mechanism and are not part of the SIEM streams; they continue to be forwarded by the log connectors of the Gateway environment. An API Access event is metadata only and never carries a body, a header or a query string.
+:::info[Blocked and failed requests land in two streams]
+
+A request a policy blocks, or one that fails, produces **both** an API Security event and an API Access event. That way a destination can subscribe to security events only, or to traffic only.
+
+If you send both streams to the same destination, select only **Success** in **Outcomes** of the API Access rule. The API Security rule carries blocked and failed requests; nothing is counted twice.
+
+:::
+
+API traffic logs with request and response bodies are not part of these streams; they are sent through the log connectors of the Gateway environment. An API Access event is metadata only and never carries a body, header or query string.
 
 ### Destinations
 
-A **destination** is one connector plus everything that is applied before an event reaches it:
+A **destination** is a connection plus everything applied to an event before it reaches that connection:
 
 | Part | Meaning |
 |---|---|
-| **Connector** | The connection configuration that carries the payload — Syslog, Kafka, Webhook, RabbitMQ, ActiveMQ, Logback, Elasticsearch, Graylog or a database connector. |
-| **Payload profile** | The format of the payload. See below. |
-| **Events to send** | Per stream: whether the stream is sent to this destination at all, and which of its events are selected. |
-| **Privacy profile** | Optional masking, hashing, deletion or encryption applied to the payload before it leaves Apinizer. |
-| **Size policy** | Optional maximum event size and what happens when an event exceeds it. |
+| **Connection** | The connection that carries the payload: Syslog, Kafka, Webhook, Elasticsearch, Graylog, RabbitMQ, ActiveMQ, Logback or Database. |
+| **Payload profile** | The format of the payload. See [Payload profiles](#payload-profiles). |
+| **Events to send** | A rule per stream: whether the stream goes to this destination and which of its events are selected. |
+| **Privacy profile** | Optional masking, hashing, deletion or encryption applied before the payload leaves Apinizer. |
+| **Size policy** | An optional maximum event size and what to do when it is exceeded. |
 
-The destination record alone decides where a stream goes and with which payload. A stream reaches a destination when the destination is active and the stream is sent to it. The events to send always apply. A destination that the stream is not sent to never receives that stream. The same connection configuration can be used by several destinations.
+A stream reaches a destination only when the destination is active and has a rule for that stream. The same connection can be used by several destinations.
 
 :::info
-The **Portal** stream's sixteen domain events reach a destination only when the Portal data is sent to that destination. Portal sign-ins and sign-outs are Session events: a destination receives them when the **Session** data is sent to it, as explained under [Portal sign-in delivery](#portal-sign-in-delivery).
+
+The sixteen domain events of the **Portal** stream reach a destination only when Portal data is sent to it. Portal sign-ins and sign-outs travel with Session data; see [Portal sign-in delivery](#portal-sign-in-delivery).
+
 :::
 
 ### Payload profiles
 
-| Profile | What it produces | Available for |
+| Profile | What it produces | Connections |
 |---|---|---|
-| **Legacy Raw** | The fixed output for your connector type — a database connector still writes SQL columns, a Graylog connector still writes a GELF message, an Elasticsearch connector still writes its own document, and the string-based connectors still receive the same JSON they receive today. The field list is **frozen**: fields added to Apinizer in later versions do not appear in this output. For the Audit stream, the document holds only the fields listed on [Transferring System Logs to Syslog](/en/operations/administrator-guides/system-logs-syslog-transfer). It has no event type, outcome, client IP address, user agent, correlation ID or source, and the licence key is removed from the object snapshots. A Graylog destination receives the same fields in its GELF message and attributes. | Every connector type |
-| **Apinizer JSON v2** | The canonical envelope described under [Schema v2](#schema-v2) — a stable field order, a typed field allowlist, a severity value, and a `data` object that carries only the fields explicitly permitted for that stream. | Syslog, Kafka, Webhook, RabbitMQ, ActiveMQ, Logback, Elasticsearch, Graylog |
-| **CEF 0** | A single-line ArcSight Common Event Format record, produced from the v2 envelope after the privacy profile and the size policy have been applied. See [CEF and LEEF](#cef-and-leef). | Syslog |
-| **LEEF 2.0** | A single-line, tab-separated IBM QRadar Log Event Extended Format record, produced the same way. See [CEF and LEEF](#cef-and-leef). | Syslog |
+| **Legacy Raw** | A fixed output per connection type: a database connection writes SQL columns, Graylog writes a GELF message, Elasticsearch writes its own document, and text-based connections receive a fixed JSON. The field list is **fixed**; new fields are not added to it. An audit record carries only the fields on [Forwarding System Logs to Syslog](/en/operations/administrator-guides/system-logs-syslog-transfer); it has no event type, outcome, client IP address, user agent, correlation ID or source. The license key is removed from object snapshots. **It cannot carry API Security, API Access or Portal data.** | All connection types |
+| **Apinizer JSON v2** | The canonical envelope described in [Schema v2](#schema-v2): fixed field order, typed fields, a severity, and a `data` object with only the fields allowed for that stream. | All connections except Database |
+| **CEF 0** | One line in ArcSight CEF 0 syntax. See [CEF and LEEF](#cef-and-leef). | Syslog only |
+| **LEEF 2.0** | One line in QRadar LEEF 2.0 syntax. See [CEF and LEEF](#cef-and-leef). | Syslog only |
 
-:::info
+Things to know:
 
-Database connectors write into fixed table columns and therefore cannot carry the v2 envelope; they stay on **Legacy Raw**. Privacy profiles and size policies are applied on every profile except **Legacy Raw**, so a destination that needs masking must be switched to **Apinizer JSON v2**, **CEF 0** or **LEEF 2.0**.
+- A new destination starts with **Apinizer JSON v2** when the connection type supports it, otherwise (Database) with **Legacy Raw**.
+- The privacy profile and size policy apply to **every profile except Legacy Raw**. CEF and LEEF lines are also built from the masked, size-limited envelope.
+- A destination with an API Security, API Access or Portal rule cannot be saved with Legacy Raw; the save is rejected.
+- Legacy Raw output does not go through the v2 field filter; for example it carries `clientInfo` from the token log. In the v2 profile, token values, passwords and the `Authorization`, `Cookie` and API key headers are never included.
+
+:::warning
+
+Apinizer JSON v2 and Legacy Raw destinations must not share an Elasticsearch index. The `source` field mappings of the two formats conflict, and Legacy Raw documents are rejected with a 400 error. Use a separate index for each format.
 
 :::
 
 :::warning
 
-Do not point an Apinizer JSON v2 destination and a Legacy Raw destination at the same Elasticsearch index. The `source` field mapping of the two formats conflicts, and Elasticsearch rejects the Legacy Raw documents with a 400 error. Use a separate index for each format.
+For an **Elasticsearch** destination, leave **Cluster Management** off on the connection and give it an **Index Name** separate from the API traffic log. Apinizer does not create the SIEM index template, ILM policy or data stream; your organization creates them. For the commands, see [Elasticsearch Index Templates for SIEM Destinations](/en/operations/administrator-guides/siem-elasticsearch-index-templates).
+
+The same applies to a **Database** destination: your organization creates the tables written by Legacy Raw: `log_AuditEvent`, `log_LoginLog`, `log_TokenTraffic` and `log_Application`. For the commands, see [Table Creation Commands for Apinizer Logs](/en/operations/administrator-guides/apinizer-log-table-creation-commands#siem-destinations).
 
 :::
 
-:::warning
+## The Screen
 
-For an **Elasticsearch** destination, leave the **Cluster Administration** switch on the connection turned off. Enter an **Index Name** that is separate from the API traffic log index. Apinizer does not create the SIEM index template. The organization that owns the Elasticsearch cluster creates and manages the template, the ILM policy and the data stream. Ready-made commands are on [Elasticsearch Index Templates for SIEM Destinations](/en/operations/administrator-guides/siem-elasticsearch-index-templates).
-
-The same rule applies to a **Database** destination. Apinizer does not create the tables. The organization creates the `log_AuditEvent`, `log_LoginLog`, `log_TokenTraffic` and `log_Application` tables that Legacy Raw writes to. See [Table Creation Commands for Apinizer Logs](/en/operations/administrator-guides/apinizer-log-table-creation-commands#siem-destinations).
-
-:::
-
-Legacy Raw is kept byte-for-byte compatible so an existing SIEM parser keeps working after the upgrade. It also keeps whatever it emits today, including fields such as the token log's `clientInfo`. The v2 profile is where the field list is curated: token values, passwords, and `Authorization`, `Cookie` and API-key headers are never part of it, and any remaining field whose name looks like a credential is dropped a second time before the payload is sent.
-
-## The page
-
-The screen is a single page with no tabs. A table of data types sits on top. The data rows are fixed: there is no **New destination** button in the page header, and a destination is always added from a data row. Click a destination name to open only that destination in a panel on the right; click a data name to open only the information of that data type.
+The screen is a single page. Each data type is a row, and below the row a table lists where that data goes. Adding a destination, editing a destination and the data information open in a panel on the right.
 
 ### Data type table
 
-The table has one row for each of the seven data types: **Audit**, **Session**, **Token**, **Application**, **API Security**, **API Access** and **Portal**. Each row shows:
+The table has seven data types: **Audit**, **Session**, **Token**, **Application**, **API Security**, **API Access** and **Portal**. The summary on top reads, for example, *7 data types · 5 sent to at least one destination*.
 
-- What the data type contains, the number of event types, and the expected volume.
-- The **Store in the Apinizer database** switch. Audit, Session, API Security and Portal are *Always stored* and cannot be turned off. Token, Application and API Access can be switched on and off; API Access asks for confirmation before it is turned on — see the warning above. Until the settings have loaded, these switches and the **Add destination** button are disabled.
-- The destinations the data type is sent to. Hover over a destination name to see a summary of its rule. When there is none, the cell says *This data is not sent to any destination.*
-- The **Add destination** button and a ⋯ menu. **Edit** in the menu opens the data information panel.
+Each row shows:
 
-The summary above the table reads, for example, *7 data types · 5 sent to at least one destination*. Destinations that receive no data are listed under the table, under *Destinations that receive no data:*; click one to edit its settings in its own panel.
+- The name of the data type, what it contains, its event type count and expected volume. Clicking the name opens the [data information panel](#data-information-panel).
+- The destination count and the **Add destination** link.
+- The arrow on the left of the row hides or shows the destination table.
+- **Edit** in the ⋯ menu on the right opens the data information panel.
 
-<Frame caption="SIEM &amp; Log Forwarding — data type table">
+The columns of the destination table below the row are **Destination**, **Connection**, **Payload Profile**, **Events to send** (a rule summary, for example *All outcomes · all but 1 event types · 500/s*) and **Status**.
+
+- The first row is always **Apinizer database** (built-in). It shows whether the record is stored in the database and when it is deleted; see [Local storage and retention](#local-storage-and-retention).
+- The other rows are destinations. Clicking a destination name opens the [destination panel](#destination-panel).
+
+Destinations that receive no data are listed below the table under **Destinations that receive no data**.
+
+<Frame caption="SIEM & Log Forwarding — data type table">
   <img
     src="/images/2027-01/siem-log-forwarding-data-table.png"
-    alt="Data type table showing each data type, its local retention and the destinations it is sent to"
+    alt="Audit and Session rows; below each row, the Apinizer database and the connection, payload profile, events to send and status of each destination"
     width="1000"
-    height="625"
+    height="505"
   />
 </Frame>
 
 ### Data information panel
 
-Select **Edit** from the ⋯ menu at the right of a row, or click the data name, to open a panel that holds only the data information; it has no destination cards. The panel shows:
+Opens when you click the data name or **Edit** in the ⋯ menu. The panel has:
 
-- The description of the data type and **all its event types**, with a short description of each.
-- The **Store in the Apinizer database** switch.
-- On the Audit panel, two switches: **Audit manager requests** controls whether Management Console requests are recorded at all, and **Also audit the request body** additionally records the request body. The second switch is off by default and you can change it only while the first one is on. See [Recording Manager Console Requests](/en/admin/audit-compliance/audit-records#recording-manager-console-requests).
+- **What it contains:** The description of the data type and all its event types.
+- **Apinizer database:** Whether the record is stored in the database and its retention. For Token, Application and API Access, the **Store in the Apinizer database** switch is here. Audit, Session, API Security and Portal are **Always stored** and cannot be turned off.
+- **Management requests** (Audit only): **Audit manager requests** decides whether Management Console requests are recorded. **Also audit the request body** records the body too; it is off by default and can be changed only while the first switch is on. See [Recording Management Console Requests](/en/admin/audit-compliance/audit-records#recording-manager-console-requests).
 
 <Frame caption="Audit data information panel">
   <img
     src="/images/2027-01/siem-log-forwarding-audit-drawer.png"
-    alt="Audit panel with event types, local storage setting and the Management requests switches"
-    width="1000"
-    height="625"
+    alt="The Audit panel with its event types, the Apinizer database retention and the Management requests switches"
+    width="960"
+    height="520"
   />
 </Frame>
 
 ### Adding a destination
 
-The **Add destination** button on a row opens a right-hand panel with two options:
+**Add destination** on a data row opens a three-step panel. The panel header names the data the destination is added for.
 
-- **Existing destination** — select a destination from a searchable list and click **Add**. The panel switches to the **Events to send** tab of that destination.
-- **New destination** — fill in **Name**, **Description** and **Connection** in the form below and click **Create**. The panel opens on the **Destination settings** tab of the new destination, where you set the payload profile and the other settings.
+| Step | What you do |
+|---|---|
+| **1 · Destination type** | Choose the connection type: Syslog, Kafka, Webhook, Elasticsearch, Graylog, RabbitMQ, ActiveMQ, Logback or Database. Each card lists the payload profiles the type supports and how many destinations and connections of that type exist. A type that supports only Legacy Raw (Database) cannot be chosen for API Security, API Access or Portal. |
+| **2 · New or copy** | **New destination** or **Copy from existing**. A copy takes the connection, failover setting, payload profile, privacy profile, size policy and the rule for this data from the destination you select; the name and description are not copied. |
+| **3 · Configure** | Set the destination settings and the events to send for this data. If there is no connection of the chosen type, **Create connection** takes you to Connection Management. |
 
-When you save the SIEM settings, Apinizer checks the connection only of a destination that was added or changed: a new destination, a changed connection or connector type, or a destination turned from disabled to enabled. A stored destination whose connection configuration has been deleted does not block you from deleting it, disabling it or saving other destinations.
+The last step has **Send test event** and **Save** buttons. A new destination is saved **inactive** and sends nothing until it is activated. Set the privacy and size policies, send a test event, then **Activate** the destination from its ⋯ menu.
 
-<Frame caption="Add destination panel — new destination form">
+On save, Apinizer checks the connection only for a destination that is added or changed: a new destination, a destination whose connection or type changed, and a destination switched from inactive to active. A destination whose connection was deleted does not stop you from deleting or deactivating it, or from saving the other destinations.
+
+<Frame caption="Add destination — Destination type step">
   <img
     src="/images/2027-01/siem-log-forwarding-new-destination.png"
-    alt="Add destination panel with the existing destination selection and the new destination form with name, description and connection"
+    alt="The three steps of the Add destination panel and the Syslog, Kafka, Webhook, Elasticsearch, Graylog, RabbitMQ, ActiveMQ, Logback and Database type cards"
     width="1000"
-    height="625"
+    height="500"
   />
 </Frame>
 
 ### Destination panel
 
-Click a destination name on a row to open a panel that holds only that destination. The header shows the destination name, type and profile, a `<Data> data` sub-line, and a ⋯ menu with these items:
+Opens when you click a destination name or **Edit** in its ⋯ menu. The header shows the destination name, its status and a summary: **Receives**, **Connection** and **Payload Profile**.
 
-- **Send test event** — available once at least one data type is sent to the destination. See [Test event](#test-event).
-- **Do not send this data here** — stops sending this data type to the destination after you confirm, and closes the panel. The destination itself stays.
-- **Deactivate** / **Activate** — switches the whole destination off or on.
-- **Delete** — removes the destination after you confirm, and closes the panel.
+The ⋯ menu of a destination row:
 
-The panel has two tabs, **Events to send** and **Destination settings**, and the **Cancel** and **Save** buttons at the bottom. **Save** and **Cancel** close the panel. Every **Save** deploys the change to all environments.
+| Option | What it does |
+|---|---|
+| **Edit** | Opens the destination panel. |
+| **Send test event** | Available when at least one data type is sent to the destination. See [Test event](#test-event). |
+| **Deactivate** / **Activate** | Turns the whole destination off or on. |
+| **Do not send this data here** | After confirmation, stops sending this data to the destination. The destination is not deleted. |
 
-#### Events to send
-
-This tab holds the settings of one data type on this destination, called a *rule* in the rest of this page. They are described in detail under [Rules](#rules):
-
-- **Outcomes** — the **Success**, **Failure** and **Denied** check boxes. On the Application data type, **Minimum level** replaces them.
-- **Event types** — **All** or **Only selected**, with a search box, **Check all** and **Clear**.
-- **Maximum events per second**.
-- **Sample percent** — on API Access only.
-- **Scope** — conditions that narrow the events by project, API proxy, HTTP method, credential, environment, component, client CIDR block or portal.
-- **Sent with the event** — *Include the changed fields in the payload* (Audit, Portal), *Include the reference object in the payload* (Audit) and *Include the stack trace in the payload* (Application).
-
-<Frame caption="Destination panel — Events to send tab">
-  <img
-    src="/images/2027-01/siem-log-forwarding-card-events.png"
-    alt="Events to send tab with outcomes, selected event types and maximum events per second"
-    width="1000"
-    height="625"
-  />
-</Frame>
+The panel has two sections. **Delete**, **Cancel** and **Save** are at the bottom.
 
 #### Destination settings
 
-This tab holds everything that belongs to the destination itself. A change here applies to every data type sent to the destination.
+These settings belong to the destination itself; a change affects every data type it receives.
 
-- **Name** and **Description**.
-- **Connection** — a single choice among the connections defined under Connection Management, grouped by type: Database, Elasticsearch, Graylog, Kafka, RabbitMQ, ActiveMQ, Syslog, Webhook and Logback.
-- **Backup database connection** — optional. If you select a connection, the SIEM Audit and SIEM Token records that cannot be sent to the destination are written to this database. You can send them again from the [Migrate Unsent Logs](/en/analytic/transfer-unsent-api-traffic-logs) screen. Other SIEM streams are not written to the backup. The default is **No backup**.
-- **Payload Profile** — **Apinizer JSON v2**, **CEF 0**, **LEEF 2.0** or **Legacy Raw**. The list follows the connection type: **CEF 0** and **LEEF 2.0** are single-line syslog formats and can be selected only on a Syslog connection. **Legacy Raw** cannot carry API Security, API Access or Portal; a destination that receives one of them cannot use it.
-- **Sample payload** — the payload the running platform produces for a data type you pick, together with the field allowlist. Use it to build your parser; **new fields may be added without raising the schema version, so your parser must ignore unknown fields**. Under the payload, the **RFC 5424 STRUCTURED-DATA sample** shows the framing metadata a Syslog connection writes when structured data is enabled on it. It is not part of the payload. The number in the `apinizer@` element of the sample is an example: the real value is the **Enterprise Number (PEN)** on the Syslog connection, and when that field is empty the element is not written at all.
-- **Privacy Profile** — see [Privacy profile](#privacy-profile).
-- **Size Policy** — see [Size policy](#size-policy).
+| Field | Description |
+|---|---|
+| **Name**, **Connection**, **Description** | The connection is chosen from the connections defined in Connection Management. |
+| **Failover** | When on, only the Audit and Token records that cannot be sent to the destination go to the selected failover connection; other data does not. Records sent to a failover connection that is not a database do not appear on the Migrate Unsent Logs screen. |
+| **Payload Profile** | **Apinizer JSON v2**, **CEF 0**, **LEEF 2.0** or **Legacy Raw**. Only the profiles the connection type supports can be chosen. If the destination receives API Security, API Access or Portal, Legacy Raw cannot be chosen. |
+| **Sample payload** | A sample payload generated from the running code for the data type you pick. Build your parser against it; new fields can be added without a schema version change, so your parser must ignore unknown fields. On a Syslog connection, the **RFC 5424 STRUCTURED-DATA sample** is shown below it; it is part of the syslog frame, not the payload, and is written only when structured data is on for the connection. `99999` in the sample is a placeholder enterprise number. |
+| **Privacy Profile** | See [Privacy profile](#privacy-profile). |
+| **Size Policy** | See [Size policy](#size-policy). |
 
 :::info
-A **Database** connection uses the same **Operation** field as the Gateway Runtime connectors — only **Insert-Update-Delete** is offered, regardless of database type. See [Adding Log Connectors](/en/admin/server-management/adding-connectors-to-gateway-environments#database-recipient-operation-field) for details.
+
+A **Database** connection uses the same **Operation** field as Gateway Runtime connectors; whatever the database type, only **Insert-Update-Delete** is offered. See [Adding Log Connectors](/en/admin/server-management/adding-connectors-to-gateway-environments#database-recipient-operation-field).
+
 :::
 
-<Frame caption="Destination panel — Destination settings tab">
+<Frame caption="Destination panel — destination settings and sample payload">
   <img
     src="/images/2027-01/siem-log-forwarding-card-settings.png"
-    alt="Destination settings tab with connection, backup database connection, payload profile and sample payload"
+    alt="The name, connection, description, failover and payload profile fields of the QRadar destination with the Apinizer JSON v2 sample payload and the RFC 5424 sample"
     width="1000"
-    height="625"
+    height="1094"
+  />
+</Frame>
+
+#### Events to send
+
+This section is the rule of the data the panel was opened for; the header names the data. Details are in [Rules](#rules).
+
+| Field | Description |
+|---|---|
+| **Outcomes** | **Success**, **Failure** and **Denied**. Only events with a checked outcome are sent. Application data has **Minimum level** instead. |
+| **Event types** | **All** or **Only selected**, with a search box, **Check all** and **Clear**. In **All** mode, every type except the unchecked ones is sent, including types added later. In **Only selected** mode, only the checked types are sent. |
+| **Maximum events per second** | Events above this rate are not sent to this destination. Empty means no limit. |
+| **Sample percent** | API Access only. See [Sampling](#sampling). |
+| **Add condition** (Scope) | Narrows events by project, API proxy, HTTP method, credential, environment, component, client CIDR block or portal. See [Scope dimensions](#scope-dimensions). |
+| **Sent with the event** | **Include the changed fields in the payload** (Audit, Portal), **Include the reference object in the payload** (Audit) and **Include the stack trace in the payload** (Application). |
+
+<Frame caption="Destination panel — Events to send section">
+  <img
+    src="/images/2027-01/siem-log-forwarding-card-events.png"
+    alt="Outcomes for Audit data, event types with Manager Request unchecked, a limit of 500 events per second and the fields to include in the payload"
+    width="1000"
+    height="643"
   />
 </Frame>
 
@@ -252,9 +280,7 @@ Rules are evaluated at the source, on the path that produced the event, before a
 
 An event type can be an exact event type (`ENTITY.CREATED`) or a family name (`ENTITY`). A family name covers every `ENTITY.*` type.
 
-In **Only selected** mode the list does not grow on its own: event types added in later Apinizer versions are forwarded through that rule only after you check them. In **All** mode every type is forwarded except the unchecked ones, including the types added later.
-
-The upgrade to 2026.10.3 changes two explicit lists. A Token rule that lists `TOKEN_ISSUED` also gets `TOKEN_REQUEST`. A Session rule that still holds the complete original list also gets the three LDAP authority types. The upgrade changes no other list.
+In **Only selected** mode the list does not grow on its own: event types newly added to the platform are not sent through that rule until you check them. In **All** mode every type except the unchecked ones is sent, including types added later.
 
 An empty scope means *every event*. A rule needs at least one outcome (except on Application) and, in **Only selected** mode, at least one event type; otherwise **Save** stays disabled, because the rule would send nothing. Within **Scope** the dimensions are combined with OR — the event has to match at least one filled dimension. There is no *exclude* side: to keep events out, narrow the event types, the outcomes or the scope.
 
@@ -334,18 +360,25 @@ Sensitive data is handled in two layers.
 - Every rule that matches a value applies to it. A weaker rule never hides a value from a stronger rule, so a **delete** rule still removes a value that another rule has already masked.
 - A rule with a dotted name, for example `data.changes.old`, also finds a field that another rule has renamed.
 
-The recommended profile, applied with **Apply recommended SIEM profile** on the **Destination settings** tab, hashes the identity fields — `user`, `email` and the consumer name — leaves the IP address readable, and runs built-in PII detection over the free-text fields.
+The privacy profile is turned on in the **Privacy Profile** section of the destination panel (**Apply privacy profile**). It applies to every data type the destination receives; to mask one data type only, send it to its own destination (**Add destination** › **Copy from existing**).
 
-<Frame caption="Destination settings — privacy profile">
+**Apply recommended SIEM profile** adds salted hash rules for the identity fields (`user`, `email`, `credentials`, `usernameOrKey`). The client IP address and user agent deliberately stay readable. The rules also mask the old and new values of these fields in `data.changes`. Built-in PII rules are listed in the table and can be removed; a new one cannot be added or edited. The salt of the profile is generated automatically for the organization.
+
+<Frame caption="Destination panel — privacy profile and size policy">
   <img
     src="/images/2027-01/siem-log-forwarding-card-privacy.png"
-    alt="Privacy profile with apply privacy profile, if masking fails and masked elements"
+    alt="Privacy profile on, If masking fails set to Do not send the event, hash rules for user, email, credentials and usernameOrKey; size policy with 8192 bytes and Truncate data"
     width="1000"
-    height="625"
+    height="652"
   />
 </Frame>
 
-**A destination without a privacy profile gets masking when you send API Security or API Access data to it.** The moment you send either data type to such a destination, the screen turns the privacy profile on and fills it with three built-in PII rules — Turkish identity number, Turkish IBAN and card number — each set to mask. An API Security or API Access event carries no body, but its `credential` and `path` fields can still hold an identifier a caller typed into a URL or sent as a quota key. The three rules appear in the destination's privacy table and you can remove any of them before saving. Nothing is applied to a destination that already exists, a profile you emptied or switched off yourself is never overwritten, and stopping that data later does not remove the profile — from that point on it is ordinary configuration. The same default is applied on the server, so a destination created through the API rather than this page is protected too. Note that a privacy profile belongs to the **destination**, not to one stream: if that destination also forwards Audit, Session or Application events, these three rules apply to them as well.
+**A destination that receives API Security or API Access gets default masking.** These events carry no body, but their `credential` and `path` fields can hold an identifier a caller typed into a URL or sent as a quota key. So:
+
+- On the screen, when you start sending API Security or API Access to a destination without a privacy profile, the privacy profile is turned on and three built-in PII rules (Turkish identity number, Turkish IBAN and card number) are added with the mask operation. You can remove them before saving.
+- The server applies the same default to a **new** destination created without the screen (for example through the API) that has an API Security rule. A destination that receives only API Access gets no default on the server side.
+- A profile you emptied or switched off yourself is not overwritten. Stopping the data later does not remove the profile.
+- The profile belongs to the destination: if it also receives Audit, Session or Application, these rules apply to them too.
 
 | Rule of thumb | Why |
 |---|---|
@@ -370,13 +403,13 @@ Choose **Send it even if unmasked** only when losing events is worse for you tha
 
 :::
 
-The envelope's structural fields — `logType`, `schemaVersion`, `timestamp`, everything under `event`, and everything under `apinizer` — are protected. A privacy rule that targets them is ignored, because masking them would break every parser downstream.
+The envelope's structural fields (`logType`, `schemaVersion`, `eventId`, `timestamp`, and everything under `event` and `apinizer`) are protected. A privacy rule that targets them is ignored, because masking them would break every parser downstream.
 
-Privacy profiles are not applied to **Legacy Raw** destinations, which reproduce today's output exactly. Switch the destination to **Apinizer JSON v2**, **CEF 0** or **LEEF 2.0** if you need masking.
+Privacy profiles are not applied to **Legacy Raw** destinations. Switch the destination to **Apinizer JSON v2**, **CEF 0** or **LEEF 2.0** if you need masking.
 
 ## Size policy
 
-The size policy applies on every profile except **Legacy Raw** and bounds the UTF-8 size of the whole payload, envelope included. On a **CEF 0** or **LEEF 2.0** destination it is applied to the envelope before the line is formatted; a formatted line that is still over the limit is dropped rather than shortened a second time.
+The size policy applies on every profile except **Legacy Raw** and bounds the UTF-8 size of the whole payload, envelope included. It is turned on with **Limit event size** in the destination panel and has the **Maximum event size (bytes)** and **When the limit is exceeded** fields. On a **CEF 0** or **LEEF 2.0** destination it is applied to the envelope before the line is formatted; a formatted line that is still over the limit is dropped rather than shortened a second time.
 
 | Setting | Behaviour |
 |---|---|
@@ -395,59 +428,27 @@ This is a different control from the **Max Message Size (Bytes)** on a Syslog co
 
 :::
 
-## Upgrading from the recipient lists
-
-### What the upgrade does
-
-Earlier versions kept recipient lists for application, token, audit and login logs under General Settings. When you upgrade, Apinizer converts every recipient on those lists into a destination on this page:
-
-- One destination per recipient, keeping its connector configuration.
-- The payload profile is **Legacy Raw**, with no privacy profile and no size policy. The output is byte-for-byte identical to what your SIEM received before the upgrade.
-- A rule for the stream that recipient served. The rule is switched on and has no outcome or scope filter. For the Audit, Session and Token streams, the event types are set to **Only selected**, with every event type the stream had at the time of the upgrade checked, so the destination receives the same events as before.
-- The local storage switches for token and application logs are copied across.
-
-Nothing else changes: your existing SIEM parsers keep working. A destination that already had rules keeps its rules and its payload profile.
-
-### Moving a destination to a new format
-
-A destination keeps its output until you change its payload profile. To move a destination to the new format:
-
-1. Click the destination name to open its panel and review the **Events to send** of each data type — event types, outcomes, scope and the events-per-second limit.
-2. On the **Destination settings** tab, select **Apinizer JSON v2** as the payload profile. On a Syslog destination you can select **CEF 0** or **LEEF 2.0** instead.
-3. Confirm the **Sample payload** with your SIEM team.
-4. Click **Save**. From this moment the destination sends the new format.
-5. Select **Send test event** from the ⋯ menu and confirm that the event arrives.
-6. Watch your SIEM for a few minutes.
-
-The privacy profile and the size policy of the destination apply from the moment its profile is no longer **Legacy Raw**. A **Database** destination always stays on **Legacy Raw**.
-
-### Destinations the upgrade splits
-
-One destination has one payload profile. When one connector must keep two different outputs, the upgrade creates a second record on the same connection configuration. It opens no new connection.
-
-- **A connector that is in an old recipient list and also belongs to a destination with rules.** The upgrade creates two records. The existing record keeps its rules and its payload profile. A second record named `<name>-legacy` uses **Legacy Raw** and carries the streams of the old list.
-- **A connector that is in a General Settings recipient list and also in a portal list.** The upgrade creates a second record named `<name>-portal`. If the connector also receives Management Console sign-ins, the existing record excludes portal events from its Session rule. The `<name>-portal` record is limited to the portal events and to the **Portal ids** of those portals.
-- **A destination that is switched off stays switched off.**
-
-### Portal sign-in delivery
+## Portal sign-in delivery {#portal-sign-in-delivery}
 
 Portal sign-ins and sign-outs are Session events. The destinations on this page deliver them, like every other event. To send the sign-ins of selected portals, add a **Portal ids** condition under **Scope** in the Session rule of the destination.
 
 The **Login Log** tab in each portal's [settings](/en/api-portal/api-portal-settings#login-log) has no recipient table. It shows an information note that points to this page.
 
-The upgrade converts the recipient list of each portal. For every connector on a portal's list, a destination exists on this page with a Session rule that is scoped to that portal (**Portal ids**) and limited to the event types a portal produces. If the same connector is also in a General Settings recipient list, the upgrade creates the `<name>-portal` record described above.
-
 :::warning
 
-The recipient lists and the two local storage switches are owned by this page. Values sent for them through the General Settings screen, the Management APIs or APIops are ignored, and so are the values in a whole-project configuration import. Configure them here — this page's own configuration can be moved to another installation on its own, as the **SIEM Settings** type in the Export/Import wizard; see [Export and import](#export-and-import) below.
+Destinations and the three local storage switches are owned by this screen. Values sent for them through the General Settings screen, the Management APIs, APIops or a whole-project configuration import are ignored. Configure them here; to move them to another installation, use the **SIEM Settings** type in the Export/Import wizard. See [Export and import](#export-and-import).
 
 :::
 
 ## Local storage and retention
 
-The **Store in the Apinizer database** switch of the data type table answers a different question from everything else on the page: not *where is the copy sent*, but *is the record kept in the Apinizer database at all*.
+The **Apinizer database** row below each data row shows whether the record is kept in the Apinizer database and when it is deleted (for example *Built-in · Deleted after 3 days* or *Not deleted automatically*).
 
-| Stream | Local storage | Retention today |
+- For Token, Application and API Access, storage is turned on or off with **Activate** / **Deactivate** in the ⋯ menu of this row, or with the **Store in the Apinizer database** switch in the data information panel. API Access asks for confirmation when it is turned on.
+- **Change retention period** in the ⋯ menu and the retention link open the [Application Log Cleanup Tasks](/en/admin/audit-compliance/application-log-cleanup-tasks) screen.
+- Destinations receive the data whether or not it is stored here.
+
+| Stream | Local storage | Retention |
 |---|---|---|
 | **Audit** | Always stored — cannot be turned off | Configurable under the **Audit Records** row on [Application Log Cleanup Tasks](/en/admin/audit-compliance/application-log-cleanup-tasks); off by default (365 days once enabled). |
 | **Session** | Always stored — cannot be turned off | Configurable under the **Login Records** row on [Application Log Cleanup Tasks](/en/admin/audit-compliance/application-log-cleanup-tasks); off by default (365 days once enabled). |
@@ -469,15 +470,15 @@ The **Session** row above is only the full picture for Management Console sign-i
 
 ## Export and import {#export-and-import}
 
-This page's whole configuration — every destination and both local storage switches — can be moved to another Apinizer installation as the **SIEM Settings** type in the [Export/Import wizard](/en/admin/secrets-management/export-import#siem-settings). Only a system administrator can export or import it, whether through the wizard or through APIops, and it is reachable only from **Administration → Export/Import** — a project's own Export/Import menu never lists it, because this configuration has no owning project.
+This page's whole configuration (every destination and the three local storage switches) can be moved to another Apinizer installation as the **SIEM Settings** type in the [Export/Import wizard](/en/admin/secrets-management/export-import#siem-settings). Only a system administrator can export or import it, whether through the wizard or through APIops, and it is reachable only from **Administration → Export/Import** — a project's own Export/Import menu never lists it, because this configuration has no owning project.
 
 - **A destination's connector** — the connection configuration it sends to, and its failover connection when it has one — travels as a dependency, the same way a connector travels for any other type. Package it along, or let the wizard map it by name to a connection configuration that already exists on the target.
 - **Importing is a save and deploy.** The import saves the settings through the same path as **Save** on this page. An imported destination that is enabled and whose connector can be resolved starts forwarding on the target immediately, according to its stream rules and its payload profile.
-- **Replace Existing** replaces the target's destination list wholesale with the package's and takes both local storage switches from the package. **Import as New** appends the package's destinations to the target's list instead — a name already in use there gets an `-imported` suffix — and leaves the target's own local storage switches untouched.
+- **Replace Existing** replaces the target's destination list wholesale with the package's and takes the three local storage switches from the package. **Import as New** appends the package's destinations to the target's list instead — a name already in use there gets an `-imported` suffix — and leaves the target's own local storage switches untouched.
 - **The wizard asks only for the target, never for a new name or a Portal.** The SIEM configuration is a single installation-wide object, so **Import as New** does not ask you to rename it — only the destinations inside it get the `-imported` suffix — and the upload step has no **Target Portal** choice; that choice belongs to Portal-scoped types such as API Products.
 - **A destination whose connector cannot be resolved on the target** — not packaged, and no connection of the same name and type on the target either — still imports, with **Enabled** turned off, and the import result names the destination and the connection that could not be found; it is never imported active with a broken reference, and it is never silently dropped. The same applies to a destination's failover connection.
 - **A destination created by Import as New that sends the API Security stream**, and carries no privacy profile of its own, is seeded with the same masking rules described under [Privacy profile](#privacy-profile) above, exactly as one created directly on this page is.
-- **The privacy salt travels in the package as plain text**, unchanged — the same way a connector's salt already travels inside other packages today. That is deliberate: two installations only hash the same value to the same result when they share the salt. If the package might sit somewhere shared, such as a CI repository, export it with a passphrase — see [Package Encryption](/en/admin/secrets-management/export-import#package-encryption) on the Export/Import wizard page.
+- **The privacy salt travels in the package as plain text**, unchanged ; connector salts travel the same way in other packages. That is deliberate: two installations only hash the same value to the same result when they share the salt. If the package might sit somewhere shared, such as a CI repository, export it with a passphrase — see [Package Encryption](/en/admin/secrets-management/export-import#package-encryption) on the Export/Import wizard page.
 
 For the full behavior — what belongs to the package, how a name collision is handled, how server-managed fields are treated — see [SIEM Settings](/en/admin/secrets-management/export-import#siem-settings) on the Export/Import wizard page.
 
@@ -500,12 +501,15 @@ A Session record is **always** written to the Apinizer database (`persistent_aud
 | Password changed | `PASSWORD_CHANGED` | A user's password was set or changed — by the account holder or by an administrator |
 | Password change required | `PASSWORD_CHANGE_REQUIRED` | The user signed in with a password that must be changed before anything else can be done |
 | Password policy violation | `PASSWORD_POLICY_VIOLATION` | A password was rejected for not meeting the configured [password policy](/en/admin/system-settings/global-configuration#password-policy) |
+| LDAP authority granted | `LDAP_AUTHORITY_GRANTED` | A system authority was granted to the user through LDAP group mapping |
+| LDAP authority revoked | `LDAP_AUTHORITY_REVOKED` | A system authority was revoked because the LDAP group mapping no longer applies |
+| LDAP authority revoke skipped | `LDAP_AUTHORITY_REVOKE_SKIPPED_LAST_ADMIN` | The authority was not revoked because the user is the last system administrator |
 
 Every event also carries `userAgent`, and a failed event carries a machine-readable `reasonCode`. See [Login Records](/en/admin/audit-compliance/login-records) for the full field and reason-code reference.
 
 ### Legacy Raw payload
 
-This is what the **Legacy Raw** profile produces; its field list is frozen and does not grow in later versions. Switch the destination to **Apinizer JSON v2** for the canonical envelope, the shared actor/target blocks and field-level privacy — see [Schema v2](#schema-v2).
+This is what the **Legacy Raw** profile produces; its field list is fixed. Switch the destination to **Apinizer JSON v2** for the canonical envelope, the shared actor/target blocks and field-level privacy — see [Schema v2](#schema-v2).
 
 ```json
 {
@@ -515,11 +519,14 @@ This is what the **Legacy Raw** profile produces; its field list is frozen and d
   "displayName": null,
   "eventDate": "2026-03-31T10:00:00Z",
   "eventType": "LOGIN_SUCCESS",
-  "remoteAddress": "1.2.3.4",
+  "remoteAddress": "203.0.113.10",
   "message": null,
   "errorType": null,
   "portalId": null,
-  "accountId": null
+  "accountId": null,
+  "userAgent": "Mozilla/5.0",
+  "reasonCode": null,
+  "targetProjectId": null
 }
 ```
 
@@ -533,11 +540,14 @@ A failed sign-in fills `message` and `errorType`:
   "displayName": null,
   "eventDate": "2026-03-31T10:01:00Z",
   "eventType": "LOGIN_FAILURE",
-  "remoteAddress": "1.2.3.4",
+  "remoteAddress": "203.0.113.10",
   "message": "Bad credentials",
   "errorType": "org.springframework.security.authentication.BadCredentialsException",
   "portalId": null,
-  "accountId": null
+  "accountId": null,
+  "userAgent": "Mozilla/5.0",
+  "reasonCode": "BAD_CREDENTIALS",
+  "targetProjectId": null
 }
 ```
 
@@ -626,12 +636,13 @@ Fields may be added to the envelope and to `data` in later versions without rais
 
 | Stream | Value |
 |---|---|
-| **Audit** | Management Console request success 1 · entity change 3 · entity deletion 4 · Management Console request failure 5 · access denied 6 · secret revealed 6 · export 6 · API token created 4 · API token revoked 3 · PII unmask 6 — the last five are fixed by event type and do not vary with outcome; deploy 4 · undeploy 5 · promotion requested 4 · promotion approved 4 · promotion rejected 5 · promotion started 3 · promotion executed 4 · promotion cancelled 4 · ACL grant 4 · ACL revoke 5 · project deleted 5, 6 on failure — of these, only deploy and promotion executed rise on a failed outcome, to 5 and 6 respectively; the rest are fixed by event type |
+| **Audit** | Management Console request success 1, failure 5, denied 6 · entity change 3, failure 5, denied 6 · entity deletion 4 · access denied 6 · secret revealed 6 · export 6 · API token created 4 · API token revoked 3 · PII unmask 6 · deploy 4, failure 5 · undeploy 5 · promotion requested 4 · promotion approved 4 · promotion rejected 5 · promotion started 3 · promotion executed 4, failure 6 · promotion cancelled 4 · ACL grant 4 · ACL revoke 5 · project deleted 5, failure 6 · log searched 3 · log record viewed 4 · logs exported 6 · DB-2-API SQL tried 4, failure 5 · OAuth sign-in started 3 · OAuth sign-in disconnected and OAuth client access revoked 4 |
 | **Session** | sign-out and successful token refresh 1 · successful sign-in 2 · password changed and password change required 3 · password policy violation 4 · failed sign-in and failed token refresh 5 · account locked 7 · the three LDAP authority events 2 (their outcome is success, so the value comes from the outcome; they have no `PORTAL_` twin) · the `PORTAL_` twins of the other events carry the identical value each, plus `PORTAL_PASSWORD_RESET_REQUESTED` 3 (no Management Console equivalent), `PORTAL_ACCOUNT_DISABLED` 5 and `PORTAL_ACCOUNT_UNLOCKED` 7 (same weight as the lock it reverses) |
 | **Token** | request 1 · issued and refreshed 2 · rejected 5 |
 | **Application** | trace and debug 0 · info 1 · warn 4 · error 7 |
+| **API Access** | Completed request 1 · a blocked or failed request takes the API Security values |
 | **API Security** | Authentication/Authorization/IP Security denied 7, failure 5 · Threat denied 8, failure 6 · Quota/Throttling denied 5, failure 4 · Validation 4 · Routing/Gateway denied 4, failure 5 · Other denied 6, failure 5 |
-| **Portal** | Anchored to the equivalent Audit value: token created 4, revoked 3 (as **API Token Created**/**Revoked**) · a membership, subscription or join approval, or an app deleted, 4 · an app created, a subscription/membership/join request, an invite, 3 · a subscription, membership, or join rejection/cancellation/removal, 5 · a support ticket created 1. A denied or failed outcome never ranks below the plain denied/failure floor (4/5) even where the row above it is lower. |
+| **Portal** | Anchored to the equivalent Audit value: token created 4, revoked 3 (as **API Token Created**/**Revoked**) · a membership, subscription or join approval, or an app deleted, 4 · an app created, a subscription/membership/join request, an invite, 3 · a member role change 5 · a subscription, membership, or join rejection/cancellation/removal, 5 · a support ticket created 1. A denied outcome never ranks below 6, and a failed outcome never below 5. |
 
 ### Fields per stream
 
@@ -655,10 +666,11 @@ The `data` object carries a fixed set of fields defined in the platform. It cann
 | `data.reference` | `referenceObjectJson`, parsed into an object — sent **only** when *Include the reference object in the payload* is on. The previous-state copy of that object is never sent. On `SECRET_REVEALED`, the fields `entityType` (the affected asset's own type, such as `Certificate`, kept separate from `target.type` so you can filter and correlate on it), `disclosedKind`, `fieldName`, `via`, `screen`, `reason`, `apiClientKey` and `versionId` are copied to the top level of `data` whether or not this switch is on, so a SIEM rule can filter on them without the reference object. `fingerprint` is not copied: it can be a hash prefix of a password chosen by a person, so it stays in `data.reference` and is sent only when the switch is on. The detail fields of other sensitive-access events, such as `sensitiveIncluded` on `EXPORT`, live only here, so a rule that filters on them needs this switch on for the destination. A Legacy Raw destination receives the raw audit record as before. |
 | `data.logType`, `data.environmentId`, `data.timeFrom`, `data.timeTo`, `data.resultCount`, `data.filters`, `data.filtersDropped` | Set on the log access events (`LOG_SEARCHED`, `LOG_VIEWED`, `LOG_EXPORTED`) and sent whether or not *Include the reference object in the payload* is on. They tell which log was read, with which filters, for which time range and environment, and how many records matched. The record ID of a single record is `target.id`, and the outcome is `event.outcome`. The filter summary is already masked, hashed and cut by the platform. Search text matched against message bodies reaches the SIEM only as its length. See [Log Access Events](/en/admin/audit-compliance/audit-records#log-access-events). |
 | `data.dbToApiId`, `data.endpointId`, `data.endpointName`, `data.httpMethod`, `data.operationType`, `data.databaseType`, `data.connectionPoolId`, `data.connectionPoolName`, `data.environmentId`, `data.environmentName`, `data.sqlLength`, `data.parameterCount`, `data.parameters`, `data.statusCode`, `data.rowCount`, `data.durationMs` | Set on the DB-2-API SQL test event (`DB_TO_API_TRIED`) and sent whether or not the reference object is on. The SQL text and the database error line are not part of this list. They stay in `data.reference` for a destination that turns the reference object on. |
-| `data.changesStatus` | Set on every entity-change event, regardless of the content switches above — `DIFFED` when the fields below reflect an actual comparison against the previous version, `NO_PREVIOUS_SNAPSHOT` when there was nothing to compare against (the object's first save), `SECRET_FIELDS_MAY_HAVE_CHANGED` when the only fields that could have changed are ones that are never written to an audit record at all (see [Hidden Fields in Audit Records](/en/admin/audit-compliance/audit-records#hidden-fields-in-audit-records)), and `TOO_MANY_CHANGES` when the comparison produced more entries than the platform keeps — `data.changedPaths` still lists every changed path in that case; only `data.changes` is capped. |
+| `data.httpMethod`, `data.path`, `data.status`, `data.durationMs` | Set on `MANAGER_REQUEST` events and sent whether or not *Include the reference object in the payload* is on. |
+| `data.changesStatus` | Set on every entity-change event, regardless of the content switches above — `DIFFED` when the fields below reflect an actual comparison against the previous version, `NO_PREVIOUS_SNAPSHOT` when there was nothing to compare against (the object's first save), `SECRET_FIELDS_MAY_HAVE_CHANGED` when the only fields that could have changed are ones that are never written to an audit record at all (see [Hidden Fields in Audit Records](/en/admin/audit-compliance/audit-records#hidden-fields-in-audit-records)), and `TOO_MANY_CHANGES` when the comparison produced more entries than the platform keeps — `data.changedPaths` still lists the changed paths in that case, up to 1000; only `data.changes` is capped at 200 entries. |
 | `data.changeKinds` | A system-defined summary of what kind of change this was, one or more of `ENDPOINT_ADDED`, `ENDPOINT_REMOVED`, `ENDPOINT_METHOD_CHANGED`, `ENDPOINT_PATH_CHANGED`, `RELATIVE_PATH_CHANGED`, `POLICY_ADDED`, `POLICY_REMOVED`, `POLICY_CHANGED`, `ROUTING_CHANGED`, `CREDENTIAL_ACL_CHANGED`, `ROLE_PERMISSION_CHANGED`, `USER_ROLE_CHANGED`, `SETTING_CHANGED`, `PROJECT_MEMBER_ADDED`, `PROJECT_MEMBER_REMOVED`, `PROJECT_MEMBER_ROLE_CHANGED` or `LICENSE_CHANGED`. `USER_ROLE_CHANGED` is sent when one of a user's system authority flags changes (System Admin, Analyzer, API Portal Manager, API Portal Business User, API Portal Developer User, Project Admin, Promotion Manager). The `PROJECT_MEMBER_*` labels arrive on the project record when a user, team, LDAP user or LDAP group is added to or removed from the project, or when a remaining member's project role changes. `RELATIVE_PATH_CHANGED` refers to the API Proxy's Client Route relative path. `LICENSE_CHANGED` tells you the licence key was replaced without carrying the key itself (its old and new values are always `"[REDACTED]"`). Set regardless of the content switches above. |
 | `data.changedPaths` | The fields that changed, as paths. A path names the list but not the list member: a list member is written as `[*]`, for example `/apiMethodList[*]/active` or `/projectMember/teamMemberList[*]/role`. The path therefore never carries a user id or an LDAP DN. Use `data.changes` below to see which member changed. Adding the first element of a list and removing its last element are also reported element by element as `add` / `remove` (for example `ENDPOINT_ADDED` for the first endpoint, `ENDPOINT_REMOVED` for the last). Sent on every entity-change event, whether *Include the changed fields in the payload* is on or off. |
-| `data.changes` | One entry per changed value: `op` (`add`, `remove`, `replace` or `move`), `path`, and — for an entry inside a list, such as one endpoint of an API Proxy — `key`, the id or name that was matched between the two versions so that same endpoint keeps the same `path` across events even if its position in the list changes. A list member that has neither an id nor a name is matched by its user id (a project or team member) or by its DN (an LDAP member), and `path` and `key` carry that value. `old` and `new` carry the previous and current value; a field whose name resembles a secret (for example a setting named after a password, token or secret, or the licence key) carries `"[REDACTED]"` in both instead — the entry itself, its `op` and its `path` are still sent, so the fact that such a field was added, removed or changed always reaches the SIEM. A field that only describes a password or secret rule, such as the password policy, the maximum password age in days or the password history count, carries its real value. On the first save after an upgrade, a field that the upgrade added is not reported as added: it is compared with the value of a newly created asset, and it appears only if it differs. A value longer than 512 characters is cut, and the list stops at 200 entries (`data.changesStatus` then reads `TOO_MANY_CHANGES`). Sent only when *Include the changed fields in the payload* is on; it is what replaces the need for the previous-state copy of the whole object mentioned above. |
+| `data.changes` | One entry per changed value: `op` (`add`, `remove`, `replace` or `move`), `path`, and — for an entry inside a list, such as one endpoint of an API Proxy — `key`, the id or name that was matched between the two versions so that same endpoint keeps the same `path` across events even if its position in the list changes. A list member that has neither an id nor a name is matched by its user id (a project or team member) or by its DN (an LDAP member), and `path` and `key` carry that value. `old` and `new` carry the previous and current value; a field whose name resembles a secret (for example a setting named after a password, token or secret, or the licence key) carries `"[REDACTED]"` in both instead — the entry itself, its `op` and its `path` are still sent, so the fact that such a field was added, removed or changed always reaches the SIEM. A field that only describes a password or secret rule, such as the password policy, the maximum password age in days or the password history count, carries its real value. A value longer than 512 characters is cut, and the list stops at 200 entries (`data.changesStatus` then reads `TOO_MANY_CHANGES`). Sent only when *Include the changed fields in the payload* is on; it is what replaces the need for the previous-state copy of the whole object mentioned above. |
 
 #### Deploy and undeploy events {#deploy-and-undeploy-events}
 
@@ -777,7 +789,7 @@ On a portal-originated row (a `PORTAL_` event type), `target.type`/`target.name`
 | `correlationId`, `source.environmentId` | `apinizerCorrelationId`, `environmentId` |
 | `data` | `id`, `applicationId`, `applicationName`, `httpRequestHttpMethod`, `httpRequestContentType`, `xForwardedFor`, `errorType`, `parentErrorType`, `authTokenType`, `audience`, `scope`, `tokenNeverExpires`, `issuedAt`, `expiresAt`, `expiresIn`, `refreshTokenIssuedAt`, `refreshTokenExpiresAt`, `refreshTokenExpiresIn`, `refreshCount`, `maxRefreshCount` |
 
-The token response headers, the token response body and the client identifier (`clientInfo`) that Legacy Raw still carries are **not** part of the v2 payload. This is the main reason to move a token destination to v2.
+The token response headers, the token response body and the client identifier (`clientInfo`) that Legacy Raw carries are **not** part of the v2 payload.
 
 **Application**
 
@@ -786,13 +798,13 @@ The token response headers, the token response body and the client identifier (`
 | `target.type`, `target.id`, `target.name` | fixed `ApiProxy`, `apiProxyId`, `apiProxyName`, when the log belongs to one |
 | `source.component`, `source.host`, `source.environmentId` | `enumApplicationLog`, `hostName`, the environment ID (the environment name when the log carries no ID) |
 | `event.action` | `LOG.` followed by the level |
-| `data` | `level`, `environmentName`, `message`, `totalDuration`, `date`, and `stackTrace` when *Include the stack trace in the payload* is on (it is on by default) |
+| `data` | `level`, `environmentName`, `message`, `totalDuration`, `date`, `policyName` and `policyType` when present, and `stackTrace` when *Include the stack trace in the payload* is on (it is on by default) |
 
 There is no `actor` for application logs.
 
 **API Security**
 
-This stream has no legacy predecessor, so there is no Legacy Raw output to map from — it is only available as **Apinizer JSON v2**, **CEF 0** or **LEEF 2.0**.
+This stream has no legacy record, so there is no Legacy Raw output; it is available only as **Apinizer JSON v2**, **CEF 0** or **LEEF 2.0**.
 
 | Envelope field | What it holds |
 |---|---|
@@ -800,7 +812,7 @@ This stream has no legacy predecessor, so there is no Legacy Raw output to map f
 | `target.type`, `target.id`, `target.name`, `target.projectId` | fixed `ApiProxy`, `apiProxyId`, `apiProxyName`, `projectId` |
 | `event.action` | The category — `AUTHENTICATION`, `AUTHORIZATION`, `QUOTA`, `THROTTLING`, `VALIDATION`, `IP_SECURITY`, `THREAT`, `ROUTING`, `GATEWAY` or `OTHER` |
 | `correlationId`, `source.environmentId` | The request's correlation identifier, and the environment that produced it |
-| `data` | `errorType`, `parentErrorType`, `resultType` (the raw `BLOCKED`/`ERROR` result, alongside the derived `event.outcome`), `statusCode`, `protocol`, `httpMethod`, `path`, `latencyMs` |
+| `data` | `errorType`, `parentErrorType`, `resultType` (the raw `BLOCKED`/`ERROR` result, alongside the derived `event.outcome`), `statusCode`, `protocol`, `httpMethod`, `path`, `latencyMs`, `authStatus`, `authTrustLevel`, `authFailureCategory`, `verifiedIssuer`. Fields without a value are not written. |
 
 There is no `actor.userAgent` for this stream. The request body, headers and query string are never part of the payload — the same bodyless guarantee described on the [Security Events](/en/admin/audit-compliance/security-events) page.
 
@@ -830,7 +842,7 @@ The severity in the header is the event severity on a 0–10 scale. When the pro
 | Extension key | What it carries |
 |---|---|
 | `rt` | Event time, in epoch milliseconds |
-| `cat` | Stream |
+| `cat` | Stream: `AUDIT`, `SESSION`, `TOKEN`, `APPLICATION`, `API_SECURITY`, `API_ACCESS` or `PORTAL` |
 | `act` | Event type |
 | `outcome` | Outcome |
 | `suser` | Acting user |
@@ -866,7 +878,7 @@ The sixth header field, `x09`, declares the tab character as the separator betwe
 |---|---|
 | `devTime`, `devTimeFormat` | Event time and the pattern needed to parse it |
 | `sev` | Severity on a 1–10 scale; a severity of 0 is reported as 1 |
-| `cat` | Stream |
+| `cat` | Stream: `AUDIT`, `SESSION`, `TOKEN`, `APPLICATION`, `API_SECURITY`, `API_ACCESS` or `PORTAL` |
 | `action` | Event type |
 | `outcome` | Outcome |
 | `usrName` | Acting user |
@@ -883,7 +895,7 @@ The sixth header field, `x09`, declares the tab character as the separator betwe
 | `environmentId` | Environment identifier |
 | `data_<name>` | One attribute per remaining field of the `data` object |
 
-LEEF has no escape alphabet, so a tab or a line break inside a value is replaced with a space and an equals sign inside an attribute name is replaced with an underscore.
+LEEF has no escape alphabet, so a tab or a line break inside a value is replaced with a space and an equals sign or a space inside a `data` key is replaced with an underscore. In the header fields, a backslash and a pipe are escaped with a backslash.
 
 :::tip
 
@@ -894,13 +906,13 @@ Copy the exact line your installation produces from the **Sample payload** of th
 
 ## Test event
 
-**Send test event** on a saved destination produces one synthetic event for the stream you choose and sends it through that destination's full outbound path.
+**Send test event**, in the ⋯ menu of a destination row or on the last step of adding a destination, produces one synthetic event for the stream you choose and sends it through that destination's full outbound path.
 
 - Rules are **skipped** — the button answers "does this destination work", not "would this event pass my filter".
 - The payload profile, privacy profile and size policy **are** applied, so the test shows exactly what the destination emits.
 - On an **Apinizer JSON v2** destination the event carries `apinizer.synthetic: true` and the action `SYNTHETIC_TEST`. On a **CEF 0** destination the same marker enters the JSON in `msg` as the `_synthetic` key, and on a **LEEF 2.0** destination as the `data__synthetic` attribute.
-- On a Legacy Raw destination it arrives as an audit record whose class name is `SYNTHETIC_TEST`. It is never written to the Apinizer database — you will see it in your SIEM only.
-- The result is **Queued**, **Sent** or **Failed**. If the destination's connection configuration has been deleted, the result is **Failed** and the message names the destination and the missing connection. Syslog destinations report **Queued**: the event was accepted by the connector's queue, but syslog gives no delivery acknowledgement, so nothing stronger can be claimed.
+- On a Legacy Raw destination the event arrives in the record format of the chosen stream: an audit record whose class name is `SYNTHETIC_TEST` for Audit and Portal, a login record whose `eventType` is `SYNTHETIC_TEST` for Session, and the stream's own record type for Token and Application. The test record is not written to the Apinizer database.
+- The result is **Queued for delivery**, **Sent** or **Failed**. If the destination's connection configuration has been deleted, the result is **Failed** and the message names the destination and the missing connection. Syslog destinations report **Queued for delivery**: the event was accepted by the connector's queue, but syslog gives no delivery acknowledgement, so nothing stronger can be claimed.
 - If the result does not arrive within the wait time, the screen shows that the test event was queued and that its delivery result is not known yet.
 
 Consider excluding `SYNTHETIC_TEST` in your SIEM's correlation rules so administrator connectivity checks do not raise alerts.
@@ -908,17 +920,16 @@ Consider excluding `SYNTHETIC_TEST` in your SIEM's correlation rules so administ
 ## Known limitations
 
 - **The save that adds a destination does not deliver its own audit rows to that destination.** The audit records produced by that very save are dispatched before the recipient cache is refreshed; forwarding to the new destination starts with the next event (best-effort delivery).
-- **Delivery is best effort.** There is no durable outbox. What the SIEM missed is still in the Apinizer database, but it will not arrive at the SIEM later. Only the SIEM Audit and SIEM Token records of a destination with a **Backup database connection** can be sent again, from the Migrate Unsent Logs screen.
-- **Database connectors are limited to Legacy Raw**, and therefore to today's field list, with no privacy profile and no size policy.
-- **Privacy profiles and size policies apply to every profile except Legacy Raw.** A Legacy Raw destination emits its current output unchanged.
-- **Application logs from the Cache and Integration modules** are still forwarded through the legacy recipient list, so rules, privacy profiles and size policies do not apply to them. Application logs from the Management Console and the Gateway follow this page.
+- **Delivery is best effort.** There is no durable outbox. What the SIEM missed is still in the Apinizer database, but it will not arrive at the SIEM later. Only the Audit and Token records of a destination with a database **Failover** connection can be sent again, from the Migrate Unsent Logs screen.
+- **Database connections are limited to Legacy Raw**: a fixed field list, with no privacy profile and no size policy.
+- **Privacy profiles and size policies apply to every profile except Legacy Raw.**
 - **A connection configuration shared by several streams shares one queue.** An application-log burst can crowd out audit events on the same syslog connection. Give a high-volume stream its own connection configuration, or bound it with a minimum level and an events-per-second limit.
-- **A whole-project configuration import still ignores the recipient lists and local storage switches** — this page owns them, so use the [SIEM Settings](/en/admin/secrets-management/export-import#siem-settings) type in the Export/Import wizard instead; see [Export and import](#export-and-import) above.
+- **A whole-project configuration import ignores the destinations and local storage switches**; this screen owns them, so use the [SIEM Settings](/en/admin/secrets-management/export-import#siem-settings) type in the Export/Import wizard instead; see [Export and import](#export-and-import) above.
 - **A blocked or failed request is counted by two streams.** It produces an API Security event and an API Access event. Set **Outcomes** to `SUCCESS` on the API Access rule when both streams go to the same destination — see [Streams](#streams).
 - **Sampling an API Access rule thins only what is forwarded**, never what is stored. The `log_apiaccess` collection still receives every event while local storage is on, so bound it with a short retention rather than with the sample percent.
-- **API Access local storage is off by default and stays off after an upgrade.** Until it is turned on, the API Access tab of the Security Events screen is empty even when the stream is being forwarded to a SIEM destination.
-- **API Security and API Access destinations must use Schema v2, CEF or LEEF** — Legacy Raw is not available for these streams, because a new destination defaults to Legacy Raw and the events would otherwise be dropped silently.
-- **A newly introduced event type is not added to an "Only selected" list automatically.** This applies to every stream, including the Portal domain events. A rule in **All** mode is unaffected and always picks up new types — see [Evaluation order](#evaluation-order).
+- **API Access local storage is off by default.** Until it is turned on, the API Access tab of the Security Events screen is empty even when the stream is being forwarded to a SIEM destination.
+- **API Security, API Access and Portal destinations must use Apinizer JSON v2, CEF or LEEF.** A Legacy Raw destination that receives one of them cannot be saved.
+- **An event type newly added to the platform is not added to an "Only selected" list automatically.** This applies to every stream, including the Portal domain events. A rule in **All** mode is unaffected and always picks up new types — see [Evaluation order](#evaluation-order).
 - **The client IP and User-Agent on a portal-originated Session or Portal event depend on the API Portal backend sitting behind a reverse proxy or ingress that is configured to pass the real client address through** (`server.forward-headers-strategy` on the Portal backend, matching whatever your proxy sends). Without that, these fields fall back to the Portal backend's own host address rather than the end user's.
-- **The change list is on by default on every Audit and Portal destination, including ones created before this version.** *Include the changed fields in the payload* defaults to on, so an existing v2 destination starts sending `data.changes` after the upgrade without any action on your side; `data.changesStatus`, `data.changeKinds` and `data.changedPaths` are sent on every entity-change event regardless of the switch. A **Legacy Raw** destination is not affected at all — its field list is frozen.
+- **The change list is on by default on every Audit and Portal destination.** *Include the changed fields in the payload* defaults to on; `data.changesStatus`, `data.changeKinds` and `data.changedPaths` are sent on every entity-change event regardless of the switch.
 - **Apinizer does not manage the schema of Elasticsearch and database destinations.** The **Cluster Administration** switch on an Elasticsearch connection sets up the template for the API traffic log only. For SIEM documents, the organization creates the template, the ILM policy and the data stream. Database tables are not created automatically either. See [Elasticsearch Index Templates for SIEM Destinations](/en/operations/administrator-guides/siem-elasticsearch-index-templates) and [Table Creation Commands for Apinizer Logs](/en/operations/administrator-guides/apinizer-log-table-creation-commands#siem-destinations).
