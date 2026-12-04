@@ -24,7 +24,9 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/llm-providers",
-        "ai-gateway/routing-and-failover"
+        "ai-gateway/routing-and-failover",
+        "ai-gateway/virtual-keys",
+        "ai-gateway/model-access"
       ]
     },
     {
@@ -103,6 +105,7 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/reports",
+        "ai-gateway/playground",
         "ai-gateway/ai-asset-inventory",
         "ai-gateway/tracing-and-replay",
         "ai-gateway/opentelemetry",
@@ -913,6 +916,7 @@ const sidebars: SidebarsConfig = {
       "items": [
         "monitor/overview",
         "monitor/api-health-check",
+        "monitor/health-checks",
         "monitor/anomaly-detector",
         "monitor/alarm",
         "integrations/connection-management/elasticsearch-monitor"

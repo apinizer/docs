@@ -21,6 +21,9 @@ Prompt protection and context integrity always scan the request body. They do no
 ## Guardrail Types
 
 <CardGroup cols={2}>
+  <Card title="Document to Markdown" icon="file-text">
+    Converts PDF, Word, Excel, PowerPoint, HTML, XML, CSV, JSON, text and ZIP attachments of an LLM request to Markdown text, so the guardrails below read the content of a file too — see [Document to Markdown](#document-to-markdown).
+  </Card>
   <Card title="Personal Data Masking" icon="eye-off">
     Detects and masks personal data — such as Turkish national ID numbers, IBANs, and phone numbers — in both regular requests and streamed responses.
   </Card>
@@ -136,6 +139,106 @@ These three switches apply only to the LLM Gateway arm that reads the OpenAI/Ant
 
 Prompt Protection and Off-Topic Protection carry three switches in the same **Content Scope** section as the **Decode Encoded Content** switch above: **Include System Messages**, **Include Assistant Messages**, **Include Tool Messages**. The same settings are also reachable through the APIops REST API ([API Reference: AI Gateway](/api-reference/ai-gateway)) or by setting `includeSystemPrompts` / `includeAssistantPrompts` / `includeToolPrompts` in the policy JSON.
 
+## Document to Markdown {#document-to-markdown}
+
+The **Document to Markdown** policy converts a file that comes with an LLM request into clean Markdown text. The guardrails read only text, so a base64 PDF or Word attachment is invisible to them. When the conversion runs first, **PII Mask** and **DLP Guard** also scan the content of the file. The model receives structured text instead of a binary file or base64, which uses fewer tokens, and a model without file support (a self-hosted model, for example) can work with documents.
+
+The policy only converts. Masking and blocking stay with PII Mask and DLP Guard.
+
+### Where It Runs
+
+- The policy runs only in the **request** line of an LLM Gateway. It is not listed for the response line.
+- Add it from **AI Gateway** › **LLM Gateway** › your gateway › **Develop** tab › **Actions** › **Add Policy** › **AI Document to Markdown**. You can also create a global policy in **Global Policies** › **Document to Markdown**; its list shows **Placement**, **Formats** and **On Error**.
+- When you save, Apinizer moves the policy in front of the policies that read the body (PII Mask, DLP Guard, Prompt Guard and others) and tells you what was moved.
+- If no PII Mask or DLP Guard runs after the policy on the **Develop** tab, the policy tile shows a warning icon: the converted text goes to the model without being checked.
+- A suggested setup: put Document to Markdown, PII Mask and DLP Guard in one Policy Group and add the group to every LLM Gateway.
+
+### Attachments It Reads
+
+- An OpenAI Chat Completions `file` part, as a data URL or plain base64. It is read even without a file name.
+- An OpenAI Responses `input_file` part.
+- An Anthropic `document` block, with a base64 or a text source.
+- A `multipart/form-data` file part.
+- A raw body with a document Content-Type (PDF, Office, ZIP, HTML, CSV, XML). The body can also be the base64 text of a document.
+- A raw body with `application/octet-stream` or `text/plain`. It is converted only when the content is a document.
+- A data URL in an image part (`image_url`, `input_image`) that carries a document instead of an image. A real image is not changed.
+- A base64 PDF, Office file or ZIP inside a text message. The document is found by its signature.
+
+These stay as they are: a file stored at the provider (`file_id` or a URL), and base64 in a field of your own outside the messages.
+
+### Formats
+
+| Format | Files |
+|---|---|
+| **PDF** | PDF |
+| **Word (DOCX)** | DOCX |
+| **Excel (XLSX, XLS)** | XLSX, XLS |
+| **PowerPoint (PPTX)** | PPTX |
+| **HTML** | HTML |
+| **XML** | XML |
+| **CSV** | CSV |
+| **JSON** | JSON |
+| **Text and Markdown (TXT, MD)** | TXT, MD |
+| **ZIP archive** | ZIP |
+
+When **Formats** is empty, every format is converted. A file in a format that is not on the list stays unchanged.
+
+### Output
+
+- Each document starts with a `### Document: <name> (<format>, <page count>)` heading.
+- Tables become Markdown tables.
+- A page of a scanned PDF becomes `[image]`. There is no OCR.
+- Each file in a ZIP gets its own heading. The files that were not converted are listed at the end.
+
+### Fields
+
+**Conversion**
+
+| Field | Description |
+|---|---|
+| **Formats** | The formats the policy converts. Empty: all supported formats. |
+| **Placement** | **Replace the attachment** (default): the file is removed and its Markdown text is sent in its place. **Add next to the attachment**: the file stays and the Markdown text follows it. **Write to a variable only**: the message is not changed. |
+| **Target Variable** | Required with **Write to a variable only**. The Markdown text of all files is written here. A later policy (Prompt Template, Script) can read it. |
+
+:::warning Write to a variable only
+With **Write to a variable only**, the file stays in the message and PII Mask and DLP Guard do not see the converted text, unless a later policy (Prompt Template, for example) puts it into the message. The screen shows a warning icon next to **Placement**, and **Save** stays off until you select a **Target Variable**.
+:::
+
+**Limits**
+
+| Field | Default | Description |
+|---|---|---|
+| **Max File Size** | 10 MB | The size of one file before conversion. For a ZIP, the size of the archive. |
+| **Max Pages** | 100 | PDF pages, PowerPoint slides and Excel sheets read per document. |
+| **Max Rows** | 10,000 | Excel and CSV rows read per document, counted across all sheets. |
+| **Max Output Characters** | 200,000 | The Markdown length produced per document. |
+| **Timeout** | 5000 ms | The time allowed for converting one document. |
+| **When a Limit Is Exceeded** | Truncate and continue | **Truncate and continue**: the text is cut at the limit and the request goes on. **Reject the request**: the gateway answers with HTTP 413 (**ERR-333**). |
+
+**ZIP Archives**
+
+A ZIP is opened in memory, never on disk. Each file in it is converted on its own.
+
+| Field | Default | Description |
+|---|---|---|
+| **Max Entries** | 50 | The files read inside the archive. Over the limit, **When a Limit Is Exceeded** applies. |
+| **Max Uncompressed Size** | 50 MB | The total size of the files after the archive is opened. It protects against zip bombs. |
+| **Max Nesting Depth** | 1 | 1 opens only the archive itself. A ZIP inside it is skipped and listed as skipped. |
+
+**Errors**
+
+| Field | Default | Description |
+|---|---|---|
+| **On Error** | Reject the request | For a corrupt, password-protected or unreadable file. **Reject the request**: the gateway answers with HTTP 422 (**ERR-334**). **Leave the attachment unchanged**: the guardrails cannot read the content of that file. |
+
+You can change the text of both errors in the **Error Message** tab of the policy.
+
+### Tracing
+
+In the **Request to Model** tab of the LLM Gateway trace, you see the converted text instead of the file. The AI trace keeps only counts: the number of attachments, their formats, the input size, the output characters and whether the text was truncated. The content and the name of a file are not recorded.
+
+The policy is also available through the APIops REST API. See [Document to Markdown Policy](/api-reference/policies/policies/policy-ai-document-to-markdown). The [Knowledge Bases](/en/ai-gateway/knowledge-bases) use the same converter for uploaded documents.
+
 ## Personal-Data Types
 
 Personal-data masking recognizes the following built-in types out of the box, and you can add your own custom patterns for anything installation-specific:
@@ -249,12 +352,14 @@ Data-loss protection ships with ready-made patterns for common secret formats, a
 | Generic password/secret/API-key assignment | `password: ...`, `api_key=...` |
 
 :::warning
-When a **Block** or **Mask** rule is active, this policy buffers the **entire** streamed response before scanning — the complete text is scanned once the stream ends, which removes time-to-first-token for that policy's streamed responses. Flag-only rules (with no File Signature Detection active) use the per-chunk path and preserve streaming behavior; a sliding-window carry buffer (**Streaming Carry Buffer Size (chars)**, default **512 characters**) keeps matches split across chunk boundaries from being missed.
+When a **Block**, **Mask** or rewrite rule (**HTML Escape**, **Link to Text**, **Mark Code Block**) is active, this policy buffers the **entire** streamed response before scanning — the complete text is scanned once the stream ends, which removes time-to-first-token for that policy's streamed responses. Flag-only rules (with no File Signature Detection active) use the per-chunk path and preserve streaming behavior; a sliding-window carry buffer (**Streaming Carry Buffer Size (chars)**, default **512 characters**) keeps matches split across chunk boundaries from being missed.
 :::
 
 ### Built-in Pattern Versioning {#dlp-builtin-pattern-versioning}
 
 The built-in patterns above ship as a versioned, checksummed package rather than being fixed in the product's code — in the same spirit as Prompt Protection's own signature pack described further down this page, applied here to secret-detection patterns instead. The package's integrity is verified automatically as part of an Apinizer upgrade: if a pattern in the package doesn't match its recorded checksum — a sign the package was corrupted or tampered with — **none of its patterns are applied**, and a warning is written to the application logs rather than the mismatch failing silently or blocking the upgrade. Patterns already in effect from a previously verified package are left exactly as they are.
+
+The current package is version 3. It has 38 rules, five of them are the [Output Sanitizer](#output-sanitizer) rules. The package is applied to the catalog when the Control Plane starts.
 
 A verified package only ever touches the built-in patterns Apinizer itself ships — a custom pattern you added under your own name is never overwritten or removed by it, no matter what changes in a later package.
 
@@ -386,6 +491,36 @@ A file-signature hit is recorded distinctly from a secret-pattern hit, so the tw
 
 The three fields are also settable through APIops on the data-loss protection policy JSON: `fileSignatureDetectionEnabled`, `fileSignatureAction` (`BLOCK` or `FLAG`) and `fileSignatureTypes` (an array of the values in the table above, empty or omitted for all thirteen). See [API Reference: AI Gateway](/api-reference/ai-gateway).
 
+### Output Sanitizer {#output-sanitizer}
+
+The Output Sanitizer protects the client against dangerous patterns in the answer of the model (OWASP LLM05, improper output handling): script and HTML tags, clickable links that carry data out, embedded commands and Base64 blobs. It is a ready-made preset of five rules for the **DLP Guard** policy on the **response** line.
+
+To use it, add **AI DLP Guard** to the response line of an LLM Gateway (**Develop** tab) and turn on **Use Output Sanitizer Preset**. The five rules are added to the rule list and the screen shows "5 of 5 rules enabled". Turning the switch off removes the five rules. You can switch each rule off in the list, or localize it to change its action. When the preset is off, the gateway behaves as before.
+
+:::note
+**HTML Escape** also changes HTML that is shown inside a code block.
+:::
+
+| Rule | Action | What it catches |
+|---|---|---|
+| `BUILTIN_DLP_OUT_HTML_SCRIPT` | **HTML Escape** | `script`, `iframe`, `object`, `embed`, `style`, `meta`, `base`, `form`, `svg` and `math` tags, and event attributes such as `onerror=` and `onload=` |
+| `BUILTIN_DLP_OUT_DANGEROUS_URL` | **Link to Text** | `javascript:`, `vbscript:` and `data:text/html` addresses, alone or as the target of a Markdown link |
+| `BUILTIN_DLP_OUT_MD_EXFIL_LINK` | **Link to Text** | A Markdown link or image to an outside address that carries data in its query string, for example `![](https://host/?d=...)` |
+| `BUILTIN_DLP_OUT_SHELL_COMMAND` | **Mark Code Block** | Shell code blocks (`bash`, `sh`, PowerShell and similar), and a download that is piped into a shell (`curl ... \| sh`) |
+| `BUILTIN_DLP_OUT_BASE64_BLOB` | **Flag** | Base64 text of 400 characters or more (about 300 bytes) |
+
+How it behaves:
+
+- In a non-streamed JSON answer, the rewrite does not break the JSON structure. A match that goes past the limit of a JSON text field is skipped.
+- In a streamed answer, a policy with a rewrite rule collects the whole answer and then scans it (buffer-and-scan). A pattern that is split between two chunks is caught too. The client receives the answer after the scan ends.
+- The policy summary in the view screen counts the rewrites: for example "5 DLP rule(s): 0 BLOCK, 1 FLAG, 0 MASK, 4 rewrite".
+- The trace shows a hit of these rules with the `output-sanitizer` guardrail tag.
+- If the rules are not in the catalog, the screen asks you to restart the Control Plane after the upgrade so the built-in rule pack is applied.
+
+:::warning A2A agent streaming
+The streamed answer of an agent that you expose through the A2A Gateway has no buffer-and-scan. On that path, the rewrite actions are not applied.
+:::
+
 ## Writing and Testing Patterns
 
 Patterns use **Java regular-expression** syntax (`java.util.regex.Pattern`) — that is the engine the gateway matches with. It is not identical to JavaScript or PCRE: lookbehind must be fixed-width, named groups are written `(?<name>...)`, and Unicode classes such as `\p{L}` are supported.
@@ -407,6 +542,16 @@ Most guardrails apply one of three actions when a match is found:
 - **Mask** — the matched value is replaced before continuing
 
 **Personal Data Masking** is the exception: it has no Block action. Instead, each rule carries a **Mask Strategy** — **Mask** (replace with `***`), **Delete**, **Encrypt**, **Hash**, or **Detect** (record the match without changing it). Data-Loss Protection's Mask action writes `[REDACTED]` in place of the matched value.
+
+**Data-Loss Protection** has three more actions that rewrite the matched region instead of hiding it. They are available only in DLP Guard. Prompt protection presets and the file signature action do not accept them.
+
+| Action | What it does |
+|---|---|
+| **HTML Escape** | Turns `<`, `>` and `&` in the matched region into their HTML forms, so markup is shown as text and does not run. Quotes are not changed. |
+| **Link to Text** | A Markdown link or image keeps only its text. A link without text becomes `[link]`, an image without text becomes `[image]`. In a bare `javascript:` or `data:text/html` address, the first `:` becomes `[:]`. |
+| **Mark Code Block** | Adds the line `[Untrusted code - review before running]` before a code block or command. |
+
+These actions are used by the [Output Sanitizer](#output-sanitizer).
 
 ### Mask Shapes
 
@@ -622,7 +767,7 @@ If the accumulated buffer exceeds 65,536 characters before the stream ends (an u
 :::warning No incremental streaming while the buffer is active — and it never runs alongside a buffering DLP check
 While a Block-configured Off-Topic Protection is buffering a response, the caller sees nothing until the stream ends: there is no time-to-first-token, only a single delta at the end carrying either the whole response (Pass/Flag) or nothing at all (Block). That verdict is recorded in [tracing and the Security and Guardrails report](/en/ai-gateway/reports) either way. Non-streamed (unary) responses are unaffected by this trade-off — evaluation there already happens before the response reaches the client.
 
-This buffer also never activates when Data-Loss Protection's own buffer-and-scan is active on the same response (a Block or Mask rule, or File Signature Detection, configured under [Data-Loss Protection Patterns](#data-loss-protection-patterns) above): DLP buffers the entire response there too and releases it only once scanning is complete, and Off-Topic Protection's single whole-response classification has no way to re-scan content DLP already processed and released. When both are configured on the same proxy, DLP's buffering takes over and Off-Topic Protection's streaming check does not run for that response at all — its request-side check, and its check on non-streamed responses, are unaffected.
+This buffer also never activates when Data-Loss Protection's own buffer-and-scan is active on the same response (a Block, Mask or rewrite rule, or File Signature Detection, configured under [Data-Loss Protection Patterns](#data-loss-protection-patterns) above): DLP buffers the entire response there too and releases it only once scanning is complete, and Off-Topic Protection's single whole-response classification has no way to re-scan content DLP already processed and released. When both are configured on the same proxy, DLP's buffering takes over and Off-Topic Protection's streaming check does not run for that response at all — its request-side check, and its check on non-streamed responses, are unaffected.
 :::
 
 ## Content Safety Categories (AILuminate) {#content-safety-categories-ailuminate}
@@ -1159,7 +1304,7 @@ Personal-data, prompt-guard, and data-loss protection presets can also be manage
 
 ## Guardrails and the Semantic Cache
 
-When a response-side Personal Data Masking policy has active masking rules (any strategy other than Detect), or when Data-Loss Protection has a Block or Mask rule active, the [semantic cache](/en/ai-gateway/semantic-cache) **does not cache that response at all** — a cache hit can never bypass your masking rules. Detect-only PII rules and Flag-only DLP rules do not disable caching. File Signature Detection (even Flag-only) also disables caching for that policy's streamed responses.
+When a response-side Personal Data Masking policy has active masking rules (any strategy other than Detect), or when Data-Loss Protection has a Block, Mask or rewrite rule active, the [semantic cache](/en/ai-gateway/semantic-cache) **does not cache that response at all** — a cache hit can never bypass your masking rules. Detect-only PII rules and Flag-only DLP rules do not disable caching. File Signature Detection (even Flag-only) also disables caching for that policy's streamed responses.
 
 ## Next Steps
 

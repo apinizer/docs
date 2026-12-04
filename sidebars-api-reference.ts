@@ -226,6 +226,7 @@ const sidebars: SidebarsConfig = {
                 "policies/policies/policy-ai-a2a-call",
                 "policies/policies/policy-ai-context-integrity",
                 "policies/policies/policy-ai-dlp-guard",
+                "policies/policies/policy-ai-document-to-markdown",
                 "policies/policies/policy-ai-groundedness-guard",
                 "policies/policies/policy-ai-loop-guard",
                 "policies/policies/policy-ai-mcp-call",

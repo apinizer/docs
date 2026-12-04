@@ -24,7 +24,9 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/llm-saglayicilari",
-        "ai-gateway/yonlendirme-failover"
+        "ai-gateway/yonlendirme-failover",
+        "ai-gateway/sanal-anahtarlar",
+        "ai-gateway/model-erisimi"
       ]
     },
     {
@@ -103,6 +105,7 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/raporlar",
+        "ai-gateway/deneme-alani",
         "ai-gateway/ai-varlik-envanteri",
         "ai-gateway/izleme-ve-tekrar-oynatma",
         "ai-gateway/acik-telemetri",
@@ -910,6 +913,7 @@ const sidebars: SidebarsConfig = {
       "items": [
         "monitor/izleme-genel-bakis",
         "monitor/api-saglik-kontrolu",
+        "monitor/saglik-kontrolleri",
         "monitor/anomali-tespit-edici",
         "monitor/alarm",
         "integrations/baglanti-yonetimi/elasticsearch-monitor"
