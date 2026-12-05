@@ -643,7 +643,8 @@ const sidebars: SidebarsConfig = {
         "admin/user-access-management/takimlar",
         "admin/user-access-management/rol-yetki-detaylari",
         "admin/user-access-management/yetkilendirme-matrisi",
-        "admin/user-access-management/rol"
+        "admin/user-access-management/rol",
+        "admin/user-access-management/sistem-rolleri"
       ]
     },
     {

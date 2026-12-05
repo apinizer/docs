@@ -643,6 +643,7 @@ const sidebars: SidebarsConfig = {
         "admin/user-access-management/overview",
         "admin/account-settings",
         "admin/user-access-management/roles",
+        "admin/user-access-management/system-roles",
         "admin/user-access-management/users",
         "admin/user-access-management/teams",
         "admin/user-access-management/role-permission-details",
