@@ -469,6 +469,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "develop/politikalar/plain-text",
+            "develop/politikalar/key-kimlik-dogrulama",
             "develop/politikalar/digest-kimlik-dogrulama",
             "develop/politikalar/basic-kimlik-dogrulama",
             "develop/politikalar/jwt",

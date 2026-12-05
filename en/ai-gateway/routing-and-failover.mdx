@@ -3,42 +3,115 @@ title: "Routing and Failover"
 description: "You can override routing per request with rule-, meaning-, or classifier-based conditional routes, load-balance across a pool of equal-priority primaries, chain backups into a failover sequence, and cap what a single failover attempt is allowed to cost — all without changing client code."
 ---
 
+import {Frame} from '@site/src/components/Frame';
 import {Card, CardGroup} from '@site/src/components/Card';
 
 ## How the AI Routing Screen Is Organized
 
-The Routing tab lays out an LLM Gateway's configuration as a decision chain that mirrors the order a request is actually evaluated in. A summary band at the top of the screen — **Request → Conditional Gate → Target Selection → Failover → Provider** — is clickable: selecting a step scrolls the screen to the matching section and highlights which stage the current configuration is in.
+The Routing tab lays out an LLM Gateway's configuration as a decision path that mirrors the order a request is actually evaluated in: **Request → Smart Routing → Default Models → LLM Provider**, with **Fallback** taking over when the chosen model fails. A request-flow diagram at the top of the screen draws this path. Selecting a stage scrolls the screen to the matching section. The **How to read?** button opens a short explanation of the screen.
 
-Below the decision chain the tab carries two more groups of settings that apply to *every* request rather than to one branch of it: a **Client "model" field** card, and the **Connection & Delivery Settings** group. The group has a **Connection** card (timeouts and the connection pool), a **Streaming** card (the Streaming switch, the client "stream" field and the stream limits), and the SSL/mTLS, outbound proxy and anonymous access cards. See [Connection and Delivery Settings](#connection-and-delivery-settings). The Client "model" field card holds its two settings directly on the card — there is no **Configure** drawer to open, and each selection is saved the moment you make it. A user with read-only access on the proxy sees the two selected values as a summary instead of the option cards.
+Two terms are used throughout this page:
 
-Wherever a step resolves to a specific provider and model — a conditional route, a load-balancing pool entry, the primary itself, or a failover chain entry — an expandable row shows the same **model metadata panel**: the provider's endpoint, deployment type, and live health status; the model's context window, max output tokens, and per-million-token pricing (input, output, cached); and a note when the model is switched off. This standard panel appears at every selection point, so you can check a model's limits and pricing without leaving the screen.
+- **Smart Routing** is the section of the screen. It holds the routes, the **AI matching** setting, the **Default Models** and the **Fallback**, and it is read from top to bottom.
+- A **Conditional Route** is one rule or route inside Smart Routing. It sends the requests that match its condition to its own model. The route dialog is named **Add Conditional Route**.
+
+| Row of Smart Routing | What it does |
+|---|---|
+| **If** — the routes | The Conditional Routes, checked top to bottom. The first route that matches sends the request to its model, and nothing below it runs. **Add route** offers the match types **By task**, **By prompt meaning** and **By request rule**, and two templates, **Long prompts** and **By client header**. |
+| **AI matching** | The classifier that labels the prompt for **By task** routes, and the embedding model that compares the meaning for **By prompt meaning** routes. **By request rule** routes do not use it. |
+| **Otherwise** — Default Models | The models that serve a request that no route matched. One model, or a pool of models spread by an algorithm. |
+| **If it fails** — Fallback | The backup models. They are tried only when the chosen model fails. |
+
+**AI matching**, **Default Models** and **Fallback** are optional and are added with the buttons at the top of Smart Routing. Each can be removed again.
+
+Below Smart Routing the tab carries two more groups of settings that apply to *every* request rather than to one branch of it: a **Client "model" field** card, and the **Connection & Delivery Settings** group. The group has a **Connection** card (timeouts and the connection pool), a **Streaming** card (the Streaming switch, the client "stream" field and the stream limits), and the SSL/mTLS, outbound proxy and anonymous access cards. See [Connection and Delivery Settings](#connection-and-delivery-settings). The Client "model" field card holds its two settings directly on the card — there is no **Configure** drawer to open, and each selection is saved the moment you make it. A user with read-only access on the proxy sees the two selected values as a summary instead of the option cards.
+
+Wherever a step resolves to a specific provider and model — a Conditional Route, a Default Models pool entry, or a Fallback entry — an expandable row shows the same **model metadata panel**: the provider's endpoint, deployment type, and live health status; the model's context window, max output tokens, and per-million-token pricing (input, output, cached); and a note when the model is switched off. This standard panel appears at every selection point, so you can check a model's limits and pricing without leaving the screen.
 
 ## How a Target Is Chosen
 
 The gateway resolves the target for each request in **tiers**, stopping at the first one that yields a usable provider and model:
 
-1. **Conditional routes** — evaluated in order; the first match wins.
-2. **Default target group** — reached when no route matched: if a load-balancing pool is configured, its algorithm picks the active member; otherwise the single default provider and model is used. The AI Gateway list card follows the same rule: it shows the pool's first member when a pool is configured, otherwise the single default target.
-3. **Failover chain (error path)** — reached when the default target group is empty or unusable: the first usable chain entry is *promoted to primary* for this request, and the rest of the chain stays behind it as failover.
+1. **Smart Routing** — the Conditional Routes are evaluated in order; the first match wins.
+2. **Default Models** — reached when no route matched: if a pool of several models is configured, its algorithm picks the active member; otherwise the single default provider and model is used. The AI Gateway list card follows the same rule: it shows the pool's first member when a pool is configured, otherwise the single default target.
+3. **Fallback (error path)** — reached when the Default Models are empty or unusable: the first usable Fallback entry is *promoted to primary* for this request, and the rest of the Fallback stays behind it.
 4. **No suitable provider** — if no tier yields a target, the request is rejected with HTTP 503 and the message *"No suitable LLM provider found for this request"*.
 
-This means **any one tier on its own is a complete configuration**. A gateway with nothing but conditional routes works; so does one with nothing but a pool, or nothing but a failover chain. You only need to define the default provider and model if you want a fallback for requests that match no route — or if your routes and pool entries deliberately leave fields blank to inherit from it.
+The chosen model then answers through its **LLM Provider**. If it fails with a trigger status code (by default 5xx, 408 and 429), the gateway moves through **three fallback levels**, in this order:
+
+1. **The same target again** — retries on the same model, when retries are set (**Retries per step**).
+2. **The other models of the pool** — the other members of the same Default Models pool or of the same route pool. This level is skipped when **Try the other pool targets** is off, and a pool with one model has no other model to try. See [Try the Other Pool Targets](#try-the-other-pool-targets).
+3. **Fallback** — the Fallback models, in order. The first healthy one serves the request. With no Fallback models, the caller gets the error.
+
+A route does not move to another route when its model fails. A streaming request does not move to another target on an error; the error is returned.
+
+This means **any one tier on its own is a complete configuration**. A gateway with nothing but Conditional Routes works; so does one with nothing but Default Models, or nothing but a Fallback. You only need to define the Default Models if you want an answer for requests that match no route — or if your routes and pool entries deliberately leave fields blank to inherit from the default model.
 
 :::note What counts as "unusable"
-A candidate is skipped — and the next tier is tried — when its provider has been deleted or disabled, or when neither the entry nor the proxy-level default supplies a model. A matched conditional route whose target is unusable is skipped too, and evaluation continues with the next route.
+A candidate is skipped — and the next tier is tried — when its provider has been deleted or disabled, or when neither the entry nor the proxy-level default supplies a model. A matched Conditional Route whose target is unusable is skipped too, and evaluation continues with the next route.
 
 What is **not** skipped: a model that is switched off on the provider, a model the calling consumer is not allowed to call, or a modality mismatch. Those return an error on the selected target rather than silently rerouting you somewhere else — they are configuration or authorization problems you need to see, not conditions to route around.
 :::
 
 :::warning Routing with no target
-You can save the Routing tab with no target at all: no conditional route, no pool row, no failover row, and an empty default provider and model. The tab shows a warning. The proxy can be saved and deployed, but every request fails with HTTP 503 (`POLICY_ROUTING_AI_NO_SUITABLE_PROVIDER`) until you add a target. Deploy is not blocked.
+You can save the Routing tab with no target at all: no Conditional Route, no Default Models, no Fallback. The tab shows a warning. The proxy can be saved and deployed, but every request fails with HTTP 503 (`POLICY_ROUTING_AI_NO_SUITABLE_PROVIDER`) until you add a target. Deploy is not blocked.
 
 A definition that fills a target field but produces no target is still rejected on save. For example, a provider is selected but the model is empty and there is no list entry.
 :::
 
+## Creating an LLM Gateway with the Wizard {#creation-wizard}
+
+**AI Gateway → LLM Gateway** → **Create** opens a creation wizard instead of the plain proxy form. The wizard sets the routing at creation time, so you do not have to create the gateway first and then set its provider on the Routing tab. The first step, **Start**, asks how the gateway should route. Only the steps that the chosen path needs appear after it.
+
+| Start path | What it does | Steps |
+|---|---|---|
+| **One model** | Every request goes to one provider and model. | Start, Model, General, Client route, Review |
+| **Load-balance models** | Requests are spread over several models by an algorithm. If a model fails, the other models of the pool and then the fallback models are tried. | Start, Models, Fallback, General, Client route, Review |
+| **Smart Routing** | Each request goes to the best model by task, prompt meaning or a request rule. | Start, Default Models, Fallback, General, Client route, Review |
+| **Start blank** | The gateway is created without a model. Set its routing on the Routing tab; until then every request fails. | Start, General, Client route, Review |
+
+| Step | What you enter |
+|---|---|
+| **Start** | The path, from the four cards above. A panel on the right shows what the chosen path does. |
+| **Model** | The **LLM Provider** (required) and the **Model ID**. Leave the model empty to use the provider's default model. |
+| **Models** / **Default Models** | The **Algorithm** (Round Robin, Weighted, Least Latency, Random, Least Recently Used, Least Cost or Prefix Affinity) and the list of models, each with a **Display Name**, an **LLM Provider** and a **Model ID** (both required) and, for Weighted, a **Weight**. In the **Smart Routing** path the list is the Default Models, and the routes are added on the Routing tab after you save. |
+| **Fallback** | Optional. The backup models, in the order they are tried when the chosen model fails (5xx, 408, 429). Each entry needs a provider and a model. Without them, a failed request returns an error after the other models of the pool are tried. |
+| **General** | The **Name** (required), the **Description** and the **Category List**. |
+| **Client route** | How clients reach the gateway: at least one **Relative Path** (it must start with `/`), and optionally **Methods**, **Hosts** and **Headers**. The step shows the endpoint address of each environment. |
+| **Review** | A summary of the routing, the general information and the client route, with an **Edit** button for each. **Save** creates the gateway. |
+
+<Frame caption="Start step">
+  <img
+    src="/images/2027-01/llm-wizard-start.png"
+    alt="The four path cards on the Start step"
+    width="1000"
+    height="225"
+  />
+</Frame>
+
+<Frame caption="Smart Routing path — Default Models step">
+  <img
+    src="/images/2027-01/llm-wizard-smart-routing.png"
+    alt="Default Models step of the Smart Routing path: algorithm options and two model rows, with the request-flow panel on the right"
+    width="1000"
+    height="356"
+  />
+</Frame>
+
+<Frame caption="One model path — Review step">
+  <img
+    src="/images/2027-01/llm-wizard-review.png"
+    alt="Review step of the One model path: summary of routing, general information and client route, each with Edit"
+    width="1000"
+    height="394"
+  />
+</Frame>
+
+The gateway is created undeployed. After **Save**, the Routing tab of the new gateway opens; review the routing, then deploy it. You can still add Smart Routing, Default Models and Fallback later on the Routing tab.
+
 ## Conditional Routing
 
-A **Conditional Route** overrides the primary provider and model for requests that match a rule, a semantic pattern, or both — evaluated before the primary or the load-balancing pool. Routes are evaluated in order and the first match wins; if a matching route leaves its provider or model blank, it inherits the primary's. If no route matches, routing falls through to the load-balancing pool or the single primary as usual.
+A **Conditional Route** is one route inside **Smart Routing**. It overrides the Default Models for requests that match a rule, a semantic pattern, or both — evaluated before the Default Models. Routes are evaluated in order and the first match wins; if a matching route leaves its provider or model blank, it inherits the primary's. If no route matches, routing falls through to the load-balancing pool or the single primary as usual.
 
 | Field | Description |
 |---|---|
@@ -60,7 +133,7 @@ Each route has its own pool and its own balance state. Round Robin on one route 
 
 | Field | Description |
 |---|---|
-| **Algorithm** | The same seven algorithms as the Default Target Group: Round Robin, Weighted, Least Latency, Random, LRU, Least Cost, and Prefix Affinity. See [Load Balancing Across Equal-Priority Primaries](#load-balancing-across-equal-priority-primaries). |
+| **Algorithm** | The same seven algorithms as the Default Models: Round Robin, Weighted, Least Latency, Random, LRU, Least Cost, and Prefix Affinity. See [Load Balancing Across Equal-Priority Primaries](#load-balancing-across-equal-priority-primaries). |
 | **Affinity Key Header** and **Bounded Load Factor** | Shown for Prefix Affinity. Each route has its own values. Defaults: `session_id` and `1.25`. |
 | **Display Name** | The name of the target in the route list and in the pool summary. |
 | **LLM Provider** | Required for every target. |
@@ -72,7 +145,7 @@ Click **Add Target** to add a row. Saving is rejected when a target has no provi
 The route list and the route summary show **Target pool · algorithm · N targets** for a pool route. A route that was saved before this option existed opens as **Single target**. No migration is needed.
 
 :::note When a pool target fails
-Whether the other targets of the pool are tried is set by **Try the other pool targets** in the Error path settings. See [Try the Other Pool Targets](#try-the-other-pool-targets).
+Whether the other targets of the pool are tried is set by **Try the other pool targets** in the **Fallback** settings. See [Try the Other Pool Targets](#try-the-other-pool-targets).
 :::
 
 ### Semantic Matching
@@ -147,7 +220,7 @@ The **Classifier Provider** list shows every provider of the project. The list h
 
 These providers can classify:
 
-- OpenAI-compatible chat providers: OpenAI, Azure OpenAI, DeepSeek, Moonshot (Kimi), Zhipu, Mistral, Groq, Ollama, vLLM, xAI, the Google AI Studio OpenAI endpoint, Together, Fireworks, Cerebras, Hugging Face, OpenRouter, Perplexity, and NVIDIA NIM. A custom provider can classify when its **Adapter family** is `OPENAI_COMPATIBLE` or `VLLM`.
+- OpenAI-compatible chat providers: OpenAI, Azure OpenAI, DeepSeek, Moonshot (Kimi), Zhipu, Mistral, Groq, Ollama, vLLM, SGLang, xAI, the Google AI Studio OpenAI endpoint, Together, Fireworks, Cerebras, Hugging Face, OpenRouter, Perplexity, and NVIDIA NIM. A custom provider can classify when its **Adapter family** is `OPENAI_COMPATIBLE` or `VLLM`.
 - Anthropic, through the native Messages API.
 - TypeSafe Jev. See [TypeSafe Jev as Classifier](#typesafe-jev-as-classifier).
 
@@ -236,7 +309,7 @@ If the classifier fails, the request is not rejected. This is fail-open. The cla
 - The classifier model is switched off on its provider, or its ID is ambiguous. Apinizer makes no call and records the outcome `NO_PROVIDER`.
 - The classifier failed recently. After a timeout, an error, or `TRUNCATED`, Apinizer skips classifier calls for that proxy for 15 seconds. The outcome is `BACKOFF`. Redeploying the proxy clears the back-off.
 
-The request then continues down the list. If no route matches, the request goes to the Default Target Group.
+The request then continues down the list. If no route matches, the request goes to the Default Models.
 
 :::note Rules that depend on the model
 The proxy protection limit of the token rate limit, the semantic cache lookup, and the loop guard run in routing. They run once the provider and model are final and the model access list has let the caller through. When a classifier route wins, these rules use the model of the selected route. No rule runs with a guessed model.
@@ -281,7 +354,7 @@ The result shows:
 - The classifier label, outcome, latency, tokens, and cost. For a reasoning model, the tokens include the thinking tokens. If the provider does not report thinking tokens (for example Ollama or vLLM), Apinizer estimates them from the thinking text the model returns. For TypeSafe Jev, the result also shows the **Confidence**.
 - A table with one row for each route: the rule, the semantic score, the classifier answer, and the result. The result is **Selected**, **No match**, **Target unusable**, or **Not evaluated**. Hold the pointer over **Selected** to see the target provider and model.
 - For a pool route, the result is **Selected → Target pool · algorithm · N targets**. The gateway picks the target when the request arrives, so the test does not name a pool target.
-- The message "No route matched — the request goes to the Default Target Group" when no route matches.
+- The message "No route matched — the request goes to the Default Models" when no route matches.
 
 Rules other than **Estimated Request Token Count** need a real request. The test assumes that these rules match and shows them as `RUNTIME_ONLY`. A NOT over a rule that cannot be evaluated without a real request is shown as `INDETERMINATE`.
 
@@ -707,11 +780,11 @@ The detail drawer of a record in the AI traffic view shows each hop of the reque
 | Tab | What it shows |
 |---|---|
 | **Request from Client** | The request as the client sent it, with the key of the client. |
-| **Request to Target API** | The request that the gateway really sent to the provider: the address parameters, the headers and the body. A binary body shows the download marker. |
-| **Response from Target API** | The answer of the provider as it came: the status, the headers and the body, before the gateway translated it. For a stream that fails before its first chunk, this is the error answer of the provider. |
+| **Request to Model** | The request that the gateway really sent to the provider: the address parameters, the headers and the body. A binary body shows the download marker. |
+| **Response from Model** | The answer of the provider as it came: the status, the headers and the body, before the gateway translated it. For a stream that fails before its first chunk, this is the error answer of the provider. |
 | **Response to Client** | The answer that the client received. |
 
-- The key of the provider is always masked in **Request to Target API**. This covers the header and the query parameter that carry the key of each target, and a user name and password in the address. A target with a different key header, for example in a failover chain, is masked by its own header name.
+- The key of the provider is always masked in **Request to Model**. This covers the header and the query parameter that carry the key of each target, and a user name and password in the address. A target with a different key header, for example in a failover chain, is masked by its own header name.
 - The key that the client sends is visible in **Request from Client**. This is expected.
 - Each attempt of a failover has its own row, with its own request and its own answer. A connection error does not show the answer of the earlier attempt.
 - **Response from Target API** shows the answer of the provider even when the client received a different text, for example the default text of ERR-330. The provider answer is therefore available in the log without the template variables in [Show the Answer of the Provider](#provider-answer-variables).
@@ -758,7 +831,7 @@ If the pool members sit behind a layer that already makes its own KV-cache routi
 
 ### Latency Basis for Least Latency {#latency-basis}
 
-When you select **Least Latency**, the **Latency basis** setting appears. It sets which measurement ranks the pool members. You can set it on the Default Target Group and on each conditional route that uses a pool.
+When you select **Least Latency**, the **Latency basis** setting appears. It sets which measurement ranks the pool members. You can set it on the Default Models and on each conditional route that uses a pool.
 
 | Option | Behaviour |
 |---|---|
@@ -771,7 +844,7 @@ Choose **Time to first token (TTFT)** for pools that serve mostly streaming chat
 
 A pool member is skipped when its provider is deleted or disabled, or when it has no resolvable model — the pool simply load-balances across what remains. If nothing remains, routing falls through to the single default target and then to the failover chain.
 
-When you save the Default Target Group drawer from the screen, the screen clears the older proxy-level single default provider and model (the one shown with the **Single default** badge). The pool is then the only default target, so removing the last member leaves the group empty and routing goes to the failover chain. If a conditional route, pool member, or failover entry has an empty provider or model and used the cleared single default, the save is rejected: give that route or entry its own model. A routing written with APIops can still keep the single default. Then it is used as described above.
+When you save the Default Models drawer from the screen, the screen clears the older proxy-level single default provider and model (the one shown with the **Single default** badge). The pool is then the only default target, so removing the last member leaves the group empty and routing goes to the failover chain. If a conditional route, pool member, or failover entry has an empty provider or model and used the cleared single default, the save is rejected: give that route or entry its own model. A routing written with APIops can still keep the single default. Then it is used as described above.
 
 **Bounded-load protection**: for Prefix Affinity, if the target member's current load exceeds the pool average by more than the configurable **Bounded Load Factor** (default `1.25`), the request shifts to the next member instead — this keeps one popular conversation from overloading a single pool member. The load is the number of requests that are running on the member now.
 
@@ -792,7 +865,7 @@ With the **Sequential** and **Conditional** strategies, the members of the pool 
 
 ### Try the Other Pool Targets {#try-the-other-pool-targets}
 
-The **Try the other pool targets** switch is in the **Error path** (Failover) drawer. It decides what happens when the selected pool target fails. It applies to the Default Target Group and to every conditional route pool.
+The **Try the other pool targets** switch is in the **Fallback** drawer. It decides what happens when the selected pool target fails. It applies to the Default Models and to every conditional route pool.
 
 | Setting | Order of attempts |
 |---|---|

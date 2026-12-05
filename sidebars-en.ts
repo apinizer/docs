@@ -472,6 +472,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "develop/policies/plain-text-authentication",
+            "develop/policies/key-authentication",
             "develop/policies/digest-authentication",
             "develop/policies/message-flow-and-policy-management",
             "develop/policies/log",
