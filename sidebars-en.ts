@@ -741,6 +741,8 @@ const sidebars: SidebarsConfig = {
       "items": [
         "admin/system-settings/overview",
         "admin/system-settings/system-settings-and-limits",
+        "admin/system-settings/mcp-server",
+        "admin/system-settings/ai-assistant",
         "admin/system-settings/global-configuration",
         "admin/system-settings/siem-log-forwarding",
         {

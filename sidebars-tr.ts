@@ -738,6 +738,8 @@ const sidebars: SidebarsConfig = {
       "items": [
         "admin/system-settings/genel-bakis",
         "admin/system-settings/sistem-ayarlari-ve-limitler",
+        "admin/system-settings/mcp-sunucusu",
+        "admin/system-settings/yapay-zeka-asistani",
         "admin/system-settings/global-yapilandirma",
         "admin/system-settings/siem-log-yonlendirme",
         {
