@@ -872,7 +872,6 @@ const sidebars: SidebarsConfig = {
         "analytic/analytics",
         "analytic/dashboard",
         "analytic/api-traffic",
-        "analytic/query-editor/queries",
         "analytic/query-editor/filters",
         "analytic/tracing"
       ]

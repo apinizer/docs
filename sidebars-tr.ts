@@ -869,7 +869,6 @@ const sidebars: SidebarsConfig = {
         "analytic/analytics",
         "analytic/dashboard",
         "analytic/api-trafigi",
-        "analytic/query-editor/sorgular-queries",
         "analytic/query-editor/filtreler-filters",
         "analytic/tracing"
       ]
