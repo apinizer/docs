@@ -41,19 +41,19 @@ None
 
 ### Request Body
 
-The body is bound directly to the `PolicyGroup` model, which inherits the same `"_class"`
-polymorphic discriminator as [Global Policies](/api-reference/global-policies) — include
-`"_class": "policy-group"` as in [Create Policy Group](/api-reference/policy-groups/create-policy-group)
-to avoid a deserialization error. If `"name"` is omitted from the body it falls back to the
-`policyGroupName` path variable; if present it must match (case-insensitive).
+The group's type comes from this endpoint, so the body carries no `"_class"`. Each member of
+`policyList` is an APIops policy named by its `type`, in the same vocabulary as the
+[API proxy policy endpoints](/api-reference/policies) (for example
+`{"type": "policy-max-message-size", "name": "size", "maxMessageSize": 2048}`), or a global policy of the
+project referenced alone by `{"globalPolicyName": "<name>"}`. If `"name"` is omitted from the body it falls
+back to the `policyGroupName` path variable; if present it must match (case-insensitive).
 
 #### Full JSON Body Example
 
 ```json
 {
-  "_class": "policy-group",
   "name": "standard-security-bundle",
-  "description": "IP allow-list applied before authentication (rotated)",
+  "description": "Message size limit applied before authentication (rotated)",
   "active": true,
   "targetPipeline": "REQUEST",
   "order": 1,
@@ -61,11 +61,12 @@ to avoid a deserialization error. If `"name"` is omitted from the body it falls 
   "canBeDeleted": true,
   "policyList": [
     {
-      "_class": "ip-white",
-      "name": "office-network-allow-list",
-      "active": true,
-      "useApinizerDefault": false,
-      "ipList": ["203.0.113.0/24", "198.51.100.11"]
+      "type": "policy-max-message-size",
+      "name": "size",
+      "maxMessageSize": 2048
+    },
+    {
+      "globalPolicyName": "company-ip-allow-list"
     }
   ]
 }
@@ -75,7 +76,6 @@ to avoid a deserialization error. If `"name"` is omitted from the body it falls 
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| _class | string | Yes | - | Must be `"policy-group"` |
 | name | string | No | path variable | Policy group name — if present must match the `policyGroupName` path variable |
 | description | string | No | - | Policy group description |
 | active | boolean | No | `false` | Whether the group is active |
@@ -83,7 +83,7 @@ to avoid a deserialization error. If `"name"` is omitted from the body it falls 
 | order | integer | No | - | Execution order among other policies/groups on the same pipeline |
 | makeDefault | boolean | No | - | Whether this group is applied by default |
 | canBeDeleted | boolean | No | - | Deletion-eligibility flag used by the classic UI |
-| policyList | array | No | `[]` | Ordered list of embedded policies, each a polymorphic `Policy` snapshot (own `_class`); replaces the stored list entirely |
+| policyList | array | No | `[]` | Ordered list of members: an APIops policy named by `type`, or `{"globalPolicyName": "<name>"}` alone (any other field next to it is `400`). Replaces the stored list entirely; without `policyList` the group has no members |
 
 `id` is always preserved from the existing record and `projectId` is always taken from the resolved
 project — both are ignored if present in the body. `global` stays `false`, same as create.
@@ -93,17 +93,15 @@ project — both are ignored if present in the body. `global` stays `false`, sam
 Unlike [Create Policy Group](/api-reference/policy-groups/create-policy-group) (which accepts
 pre-encrypted, cross-instance snapshots), `PUT` is the normal human-authored update path:
 
-- `@SecretData` fields on embedded policies in `policyList` (e.g. `password` on an embedded
+- Secret fields on embedded policies in `policyList` (e.g. `password` on an embedded
   WS-Security Username Token policy) must be sent **plaintext**. They are encrypted before the
-  record is persisted.
+  record is persisted. Send every secret: an omitted secret is not kept, as on the API proxy policy add.
 - There is **no blank-preserves-stored-value** behavior. Because
   [Get Policy Group](/api-reference/policy-groups/get-policy-group) and
   [List Policy Groups](/api-reference/policy-groups/list-policy-groups) never return the embedded
   policy list, you must resupply the full, correct `policyList` — including plaintext secrets for
   any secret-bearing embedded policy type — on every update.
-- Unlike [Create Policy Group](/api-reference/policy-groups/create-policy-group), `PUT` does **not**
-  rebind embedded global policy references to this instance's definitions; it persists `policyList`
-  exactly as given.
+- A global policy member is the project's stored global policy, referenced by `globalPolicyName`.
 
 ### Notes
 
@@ -111,6 +109,11 @@ pre-encrypted, cross-instance snapshots), `PUT` is the normal human-authored upd
 - `policyList` is replaced wholesale — this is not a partial/merge update. Omit an embedded policy you
   intend to keep and it is removed from the group.
 - If `name` is present in the body it must match the `policyGroupName` path variable (case-insensitive).
+- A local member keeps its stored id (and the state kept for it, such as an inline MCP server's tool catalog)
+  only when exactly one stored member and one body member have that name (case-insensitive) and the same type;
+  otherwise it gets a new id.
+- The old form, with stored-document members that carry `_class`, is refused with `400 malformedRequest`
+  (`params.parameter` = `policyList[0].type`, `params.reason` = `required`).
 
 ## Response
 
@@ -156,6 +159,11 @@ or
 }
 ```
 
+A refused member answers `400 malformedRequest` with `params.parameter` (the member's path, for example
+`policyList[0].type`) and `params.reason`: `required`, `nullElement`, `notAllowed`, `unknownReference` or `invalidType`.
+
+A caller without `API_MANAGEMENT` + `MANAGE` in the project gets `404 resourceNotFound` (the same answer as an unknown project), not `400`.
+
 ### Error Response (401 Unauthorized)
 
 ```json
@@ -173,20 +181,14 @@ curl -X PUT \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "_class": "policy-group",
     "name": "standard-security-bundle",
-    "description": "IP allow-list applied before authentication (rotated)",
+    "description": "Message size limit applied before authentication (rotated)",
     "active": true,
     "targetPipeline": "REQUEST",
     "order": 1,
     "policyList": [
-      {
-        "_class": "ip-white",
-        "name": "office-network-allow-list",
-        "active": true,
-        "useApinizerDefault": false,
-        "ipList": ["203.0.113.0/24", "198.51.100.11"]
-      }
+      { "type": "policy-max-message-size", "name": "size", "maxMessageSize": 2048 },
+      { "globalPolicyName": "company-ip-allow-list" }
     ]
   }'
 ```
@@ -196,7 +198,7 @@ curl -X PUT \
 - **Policy Save Checks**: Each embedded local policy gets the same save checks as its policy screen in the Manager. A rejected policy returns `400 Bad Request` with a message that names the policy.
 - **Update-Only**: Unlike [Create Policy Group](/api-reference/policy-groups/create-policy-group),
   `PUT` fails with a `400` when the named group does not exist.
-- **Plaintext Secret Contract**: Embedded policy `@SecretData` fields must be sent plaintext and are
+- **Plaintext Secret Contract**: Embedded policy secret fields must be sent plaintext and are
   encrypted before persist — the opposite of what `POST` expects. See
   [Secret Contract](#secret-contract-post-vs-put) above.
 - **Whole-List Replace**: `policyList` is not merged — it fully replaces the stored embedded policy
