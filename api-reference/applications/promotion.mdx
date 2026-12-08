@@ -1,0 +1,525 @@
+---
+title: "Application Promotion"
+description: "Send, read, approve and reject the production promotion request of a portal application, check whether it can be promoted, see the production counterpart of its organization, and read its usage on the production instance."
+---
+
+## Overview
+
+An API Portal application starts in the `TEST` promotion state. Its owner asks for production access with a **promotion request**. An operator reviews the request, and approving it creates or reuses the organization and the application on the production instance, issues the first API client, and registers the approved subscriptions there. These endpoints are the Management API form of the **Portal > Requests** screen and of the application view of the portal.
+
+```
+TEST ──submit──> PENDING ──approve──> PROD
+                    │
+                    └──reject──> REJECTED ──submit (again)──> PENDING
+```
+
+| Method | Path | What it does |
+|--------|------|--------------|
+| `GET` | `/applications/{applicationKey}/promotion-request` | [Read the promotion request](#get-promotion-request) of an application |
+| `GET` | `/applications/{applicationKey}/promotion-readiness` | [Check](#get-promotion-readiness) whether every approved subscription can be promoted |
+| `GET` | `/applications/{applicationKey}/promotion-org-mapping` | [See](#get-promotion-org-mapping) the production counterpart of the application's organization |
+| `POST` | `/applications/{applicationKey}/actions/submit-promotion` | [Send](#submit-promotion) the promotion request |
+| `POST` | `/applications/{applicationKey}/actions/reject-promotion` | [Reject](#reject-promotion) a pending request |
+| `POST` | `/applications/{applicationKey}/actions/approve-promotion` | [Approve](#approve-promotion) a pending request and provision production |
+| `GET` | `/applications/{applicationKey}/prod-usage` | [Read the usage](#get-prod-usage) of the application's copy on production |
+| `GET` | `/application-promotion-requests` | [List](#list-promotion-requests) the pending requests |
+
+Every path is under `/apiops/projects/admin`. It follows the shared [Common Contract](/api-reference/apiops-common-contract): the stable error envelope, correlation IDs and bounded pagination.
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+## Who may call {#who-may-call}
+
+These endpoints answer **only on the administration path**: `projectName` is `admin`. A request on any other project path answers `404 resourceNotFound`, before the application is looked up. The caller needs a **system permission on a page of the Portal group**, at **View** for a read and at **Manage** for a change. The permission is not an `IDENTITY` project permission.
+
+| Endpoints | Portal page needed |
+|-----------|--------------------|
+| list of requests, `promotion-request`, `promotion-readiness`, `promotion-org-mapping`, `reject-promotion` | **Requests** |
+| `submit-promotion`, `prod-usage` | **Applications** |
+| `approve-promotion` | **Requests**, and the caller must be a **System Administrator** |
+
+A caller without the page gets `404 resourceNotFound`. A caller who holds the **Requests** page but is not a System Administrator gets `403 permissionDenied` on `approve-promotion`. On the administration path, an `INTERNAL` application is reachable by a System Administrator only; any other caller gets `404 resourceNotFound`.
+
+An application is addressed by its `applicationKey`. An unknown key answers `404 resourceNotFound`.
+
+## Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Always `admin` |
+| applicationKey | string | Yes | Application key, as returned by `GET /applications` |
+
+## Reads of the production instance {#production-reads}
+
+`promotion-readiness`, `promotion-org-mapping`, `prod-usage` and `approve-promotion` call the production instance that the application's portal names in its promotion settings. Each read has a timeout of 30 seconds, and the approval's write has one of 60 seconds. When the production instance cannot be read, the call answers **`200`** with `success: false` and a fixed `reason`. It never answers the production instance's own error text, address or identifiers.
+
+| `reason` | Meaning |
+|----------|---------|
+| `notConfigured` | The portal has no production address or key, or the stored key cannot be decrypted. No call was made |
+| `timeout` | The production instance did not answer in time |
+| `unreachable` | The connection was refused, production answered an error status (401 and 5xx included), or its answer was not the expected JSON |
+
+Test `success` and not only the HTTP status. The reads write nothing.
+
+## List promotion requests {#list-promotion-requests}
+
+```
+GET /apiops/projects/admin/application-promotion-requests
+```
+
+The requests that wait for a decision, oldest submission first (Portal > Requests > Promotion). Read-only: nothing is written and no external system is called.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0`. A negative value answers `400 malformedRequest` (`params.parameter` = `page`) |
+| size | integer | No | Rows per page. Default 20, at most 200; a value below 1 reads as 1. A larger value answers `400 malformedRequest` (`params.reason` = `pageSizeTooLarge`) |
+
+The answer is the [paged envelope](/api-reference/apiops-common-contract#pagination). Each item:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| applicationKey | string | Application key |
+| applicationName | string | Application name |
+| organizationName | string | Name of the application's organization. Absent when the organization cannot be resolved |
+| organizationCode | string | Code of the organization |
+| contactEmail | string | Contact address of the request |
+| expectedTraffic | string | `LOW`, `MEDIUM` or `HIGH` |
+| submittedAt | timestamp | When the request was sent |
+| unresolvedReferences | array of string | `organizationCode` when the stored organization is not found |
+
+A store that cannot be read answers `503 temporarilyUnavailable` (`params.reason` = `applicationsUnavailable`).
+
+## Read the promotion request {#get-promotion-request}
+
+```
+GET /apiops/projects/admin/applications/{applicationKey}/promotion-request
+```
+
+The request of one application, as the review dialog shows it. Read-only; no external system is called.
+
+### Response
+
+`200 OK`:
+
+```json
+{
+  "applicationKey": "app_2d7e9b",
+  "applicationName": "Partner portal",
+  "promotionState": "PENDING",
+  "contactEmail": "ops@example.com",
+  "expectedTraffic": "MEDIUM",
+  "staticIps": "203.0.113.10, 203.0.113.11",
+  "confirmedTest": true,
+  "confirmedTerms": true,
+  "submittedAt": "2027-01-12T09:30:00Z",
+  "documents": [
+    { "requirementName": "Signed terms", "fileName": "terms.pdf", "contentType": "application/pdf" }
+  ],
+  "events": [
+    { "type": "SUBMITTED", "actor": "ops@example.com", "at": "2027-01-12T09:30:00Z" }
+  ],
+  "untrusted": true
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| applicationKey, applicationName | string | The application |
+| promotionState | string | `TEST`, `PENDING`, `REJECTED` or `PROD` |
+| contactEmail | string | Contact address |
+| expectedTraffic | string | `LOW`, `MEDIUM` or `HIGH` |
+| staticIps | string | The static IP addresses the application calls from |
+| confirmedTest, confirmedTerms | boolean | The two confirmations of the request |
+| submittedAt | timestamp | When the request was sent |
+| documents | array | The documents by `requirementName`, `fileName` and `contentType`. The content of a document is not answered |
+| events | array | The history of the request, oldest first. Each item has `type` (`SUBMITTED`, `RESUBMITTED`, `REJECTED` or `APPROVED`), `actor`, `message`, `at`, and `untrusted` (`true` when `message` is present) |
+| untrusted | boolean | `true` when the request carries text a portal user wrote (contact, static IP addresses, document names). Show it as untrusted text |
+
+A `message` in the history is text that a person wrote. The rejection reason is one of them.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+| 409 | lifecycleConflict | The application never sent a request (`params.reason` = `noPromotionRequest`) |
+
+## Check the readiness {#get-promotion-readiness}
+
+```
+GET /apiops/projects/admin/applications/{applicationKey}/promotion-readiness
+```
+
+Checks, before an approval, that every approved subscription of the application can be promoted. It reads the product list of the [production instance](#production-reads). The production instance stores a missing product reference there, when the product is from before reference identifiers; nothing is written on this side.
+
+### Response
+
+`200 OK`:
+
+```json
+{
+  "success": true,
+  "ready": false,
+  "items": [
+    { "productName": "Payments API", "planName": "Gold", "mapped": true, "foundOnProd": true, "planMapped": true },
+    { "productName": "Orders API", "planName": "Silver", "mapped": true, "foundOnProd": true, "planMapped": false }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the production instance could not be read. See [Reads of the production instance](#production-reads) |
+| reason | string | `notConfigured`, `timeout` or `unreachable`, when `success` is `false` |
+| ready | boolean | `true` when every approved subscription is mapped and found. Absent when `success` is `false` |
+| items | array | One item for each approved subscription |
+
+Each item of `items`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| productName | string | The API product. Absent when the product no longer exists |
+| planName | string | The plan of the subscription |
+| mapped | boolean | The API product is mapped to a production product |
+| foundOnProd | boolean | The production portal lists the product |
+| planMapped | boolean | The plan is mapped to a production plan |
+| unresolvedReferences | array of string | `productName` when the product no longer exists |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+
+## See the organization mapping {#get-promotion-org-mapping}
+
+```
+GET /apiops/projects/admin/applications/{applicationKey}/promotion-org-mapping
+```
+
+Shows which production organization the application's organization maps to. It is the organization step of the review dialog. It reads the organization list of the [production instance](#production-reads). Unlike the screen, the read does not give the organization a stored identity: an organization without one is shown as not mapped.
+
+### Response
+
+`200 OK`:
+
+```json
+{
+  "organizationName": "Acme Partners",
+  "organizationCode": "acme-partners",
+  "success": true,
+  "mapped": false,
+  "suggestedProdOrganization": { "name": "Acme Partners", "code": "acme-partners" }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| organizationName, organizationCode | string | The application's organization on this installation |
+| success | boolean | `false` when the production instance could not be read. See [Reads of the production instance](#production-reads) |
+| reason | string | `notConfigured`, `timeout` or `unreachable`, when `success` is `false` |
+| mapped | boolean | `true` when a production organization carries this organization's identity. Absent when `success` is `false` |
+| mappedProdOrganization | object | When mapped: the production organization, with `name` and `code` |
+| suggestedProdOrganization | object | When not mapped: the production organization with the same code, else the only one with the same name. Absent when there is none |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+| 409 | lifecycleConflict | The application has no organization (`params.reason` = `noOrganization`) |
+
+## Send the promotion request {#submit-promotion}
+
+```
+POST /apiops/projects/admin/applications/{applicationKey}/actions/submit-promotion
+```
+
+Sends the production promotion request of an application, as the portal's promotion wizard does, but **without documents**. The application moves to `PENDING`, and the history records the step with `contactEmail` as its actor. Only the application is written: nothing is deployed, no external system is called and no e-mail is sent.
+
+When the application sent a request that was rejected, the documents of that request are sent again with the new one.
+
+### Request Body
+
+```json
+{
+  "contactEmail": "ops@example.com",
+  "expectedTraffic": "MEDIUM",
+  "staticIps": "203.0.113.10, 203.0.113.11",
+  "confirmedTest": true,
+  "confirmedTerms": true
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| contactEmail | string | Yes | The contact e-mail address. It is trimmed |
+| expectedTraffic | string | Yes | `LOW`, `MEDIUM` or `HIGH` |
+| staticIps | string | Yes | The static IP addresses the application calls from. It is trimmed |
+| confirmedTest | boolean | Yes | Must be `true`: the application was tested |
+| confirmedTerms | boolean | Yes | Must be `true`: the terms are accepted |
+
+### Response
+
+`200 OK` with the application's state and `changed`:
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "applicationKey": "app_2d7e9b",
+    "name": "Partner portal",
+    "appStatus": "ACTIVE",
+    "promotionState": "PENDING"
+  },
+  "changed": true
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.applicationKey, result.name | string | The application |
+| result.appStatus | string | `ACTIVE`, `SUSPENDED`, `PENDING_DELETION` or `ARCHIVED` |
+| result.promotionState | string | `TEST`, `PENDING`, `REJECTED` or `PROD` |
+| changed | boolean | `false` when the stored state already was the target. A request that is already `PENDING` answers `changed: false`, and the body is **not** applied |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | A field is wrong. `params.field` names it and `params.reason` is `required` (`contactEmail`, `expectedTraffic`, `staticIps`), `invalidEmail` (`contactEmail`) or `mustBeTrue` (`confirmedTest`, `confirmedTerms`) |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+| 409 | lifecycleConflict | `params.reason` is `applicationArchived` (the application is archived), `internalAppNotPromotable` (an `INTERNAL` application), `alreadyProd` (the application is in production), `promotionDisabled` (the promotion of its portal is disabled) or `documentsRequired` (the portal requires documents that the request does not carry; `params.requirements` lists their names) |
+
+The checks run in this order: the body, then archived, internal, already pending, already in production, and last the portal's promotion settings.
+
+## Reject the promotion request {#reject-promotion}
+
+```
+POST /apiops/projects/admin/applications/{applicationKey}/actions/reject-promotion
+```
+
+Rejects a pending request (the reject of the review dialog). The application moves to `REJECTED` and can send the request again. The applicant reads the `reason` in the history of the request, where the user of the token is the actor. Only the application is written: nothing is deployed, no external system is called and no e-mail is sent.
+
+### Request Body
+
+```json
+{ "reason": "The static IP list is missing the test range." }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| reason | string | Yes | The reason, or the list of what is missing. The applicant reads it. Trimmed |
+
+### Response
+
+`200 OK`, in the shape of [Send the promotion request](#submit-promotion), with `promotionState` = `REJECTED`. A request that is already `REJECTED` answers `changed: false` and calls nothing.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `reason` is missing or blank (`params.field` = `reason`, `params.reason` = `required`) |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+| 409 | lifecycleConflict | The application is not `PENDING` (`params.reason` = `notPending`) |
+
+## Approve the promotion request {#approve-promotion}
+
+```
+POST /apiops/projects/admin/applications/{applicationKey}/actions/approve-promotion
+```
+
+Approves a pending request. The production instance creates or reuses the organization and the application, issues the first API client when the application has none, and registers the approved subscriptions. Then the application moves to `PROD`, and the history records the step with the user of the token as its actor. No e-mail is sent.
+
+Call [the readiness check](#get-promotion-readiness) and [the organization mapping](#get-promotion-org-mapping) first. Only a **System Administrator** may call it; this is narrower than the screen.
+
+The call makes two reads (30 seconds each) and one write (60 seconds) to the production instance. The stored key is decrypted for these calls only. After any failure the application stays `PENDING` and the call can be repeated. Production finds its earlier copy by its identity and does not make a second one.
+
+### Request Body
+
+The body is optional. It carries the decision about the production organization:
+
+```json
+{ "prodOrganizationCode": "acme-partners" }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| prodOrganizationCode | string | No | The code of the production organization that the application's organization maps to, as [the organization mapping](#get-promotion-org-mapping) names them. It must not be sent with `createNewOrganization` |
+| createNewOrganization | boolean | No | `true`: production creates a new organization |
+
+You can leave both out **only** when production already holds the identity of the application's organization (`mapped` is `true`). Otherwise send one of them. `createNewOrganization: true` on an organization that production already holds is refused, because a repeat would make a second organization: leave it out.
+
+### Response
+
+`200 OK` with the outcome in `result`:
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "applicationKey": "app_2d7e9b",
+    "promotionState": "PROD",
+    "success": true,
+    "productionWritten": true,
+    "registeredCount": 2,
+    "failedProductNames": [],
+    "credentialCreated": true
+  },
+  "changed": true
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.applicationKey | string | The application |
+| result.promotionState | string | `PROD` after a success. Otherwise the state that is stored (`PENDING`) |
+| result.success | boolean | `true` when production was provisioned and the approval was saved |
+| result.reason | string | When `success` is `false`: `notConfigured`, `timeout`, `unreachable`, `remoteRefused` (production answered an error status, or answered that it did not complete) or `remoteWrittenLocalNotSaved` (production wrote, and this installation could not record it) |
+| result.productionWritten | boolean | `false`: nothing was sent. `true`: production wrote. Absent: the outcome is unknown |
+| result.registeredCount | integer | How many subscriptions production registered |
+| result.failedProductNames | array of string | The products whose registration production did not complete |
+| result.credentialCreated | boolean | `true` when production issued the application's first API client |
+| changed | boolean | `true` only when the application moved to `PROD` |
+
+A failed read or write of the production instance is **`200`** with `result.success` = `false`, `result.reason` and `changed` = `false`. The application stays `PENDING`. An application that is already in production answers `result.success` = `true` and `changed` = `false`, and calls nothing.
+
+When `reason` is `remoteWrittenLocalNotSaved`, production has the application and this installation does not: repeat the call.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | Both `prodOrganizationCode` and `createNewOrganization` were sent (`params.field` = `createNewOrganization`, `params.reason` = `conflictingDecision`), or production lists more than one organization with the code `prodOrganizationCode` names (`params.parameter` = `prodOrganizationCode`, `params.reason` = `ambiguousName`) |
+| 400 | unknownField | The body has a field the call does not know |
+| 403 | permissionDenied | The caller holds the **Requests** page but is not a System Administrator |
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, the `applicationKey` is unknown, or production does not list the organization that `prodOrganizationCode` names |
+| 409 | lifecycleConflict | `params.reason` is `notPending` (the application is not `PENDING`), `applicationWithoutReference` (the application has no stored identity), `noOrganization` (no organization), `promotionNotReady` (a subscription is not mapped and found on production), `orgDecisionRequired` (production does not hold the organization's identity and the body names neither a code nor `createNewOrganization`) or `organizationAlreadyMapped` (`createNewOrganization: true` on an organization that production already holds) |
+| 503 | temporarilyUnavailable | A store could not be read before the call to production (`params.reason` = `applicationsUnavailable`). Nothing was sent |
+
+## Read the production usage {#get-prod-usage}
+
+```
+GET /apiops/projects/admin/applications/{applicationKey}/prod-usage
+```
+
+Reads the usage report of the application's copy on the [production instance](#production-reads): the subscriptions with their quota, rate limit and request counts, the quota alerts and the distributions, as the portal's usage report answers them.
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| range | string | No | `today` (default), `last7d` or `last30d` |
+
+### Response
+
+`200 OK`:
+
+```json
+{
+  "success": true,
+  "range": "last7d",
+  "usage": {
+    "organizationCount": 1,
+    "applicationCount": 1,
+    "subscriptionCount": 1,
+    "totalRequests": 18420,
+    "blockedRequests": 12,
+    "errorRequests": 87,
+    "avgQuotaPercent": 41.5,
+    "rows": [
+      {
+        "organizationName": "Acme Partners",
+        "applicationName": "Partner portal",
+        "applicationKey": "app_2d7e9b",
+        "productName": "Payments API",
+        "planName": "Gold",
+        "pendingApproval": false,
+        "quotaUnlimited": false,
+        "quotaConsumed": 41500,
+        "quotaLimit": 100000,
+        "quotaPercent": 41.5,
+        "quotaRemaining": 58500,
+        "quotaInterval": "MONTH",
+        "rateLimit": 50,
+        "rateLimitInterval": "SECOND",
+        "successCount": 18321,
+        "blockedCount": 12,
+        "errorCount": 87
+      }
+    ],
+    "quotaAlerts": [],
+    "topQuota": [],
+    "productDistribution": [ { "productName": "Payments API", "totalRequests": 18420 } ],
+    "organizationDistribution": [ { "organizationName": "Acme Partners", "totalRequests": 18420 } ]
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the production instance could not be read. See [Reads of the production instance](#production-reads) |
+| reason | string | `notConfigured`, `timeout` or `unreachable`, when `success` is `false` |
+| range | string | The window that was read |
+| usage | object | The report. Absent when `success` is `false` |
+| usage.organizationCount, applicationCount, subscriptionCount | integer | Counts in the report |
+| usage.totalRequests, blockedRequests, errorRequests | integer | Request counts |
+| usage.avgQuotaPercent | number | The average quota use |
+| usage.rows | array | One row for each subscription (application and API product): the organization and application names, `applicationKey` (the key of this application on this installation), `productName`, `planName`, `planPricingType`, `pendingApproval`, `quotaUnlimited`, `quotaConsumed`, `quotaLimit`, `quotaPercent`, `quotaRemaining`, `quotaInterval`, `rateLimit`, `rateLimitInterval`, `successCount`, `blockedCount`, `errorCount`, `timeMinMs`, `timeMaxMs`, `timeAvgMs` and `unresolvedReferences` |
+| usage.quotaAlerts | array | Subscriptions over the alert threshold of their quota. Each item has `organizationName`, `applicationName`, `productName`, `planName`, `usagePercent` and `remaining` |
+| usage.topQuota | array | The subscriptions with the highest quota use, at most 5 |
+| usage.productDistribution, organizationDistribution | array | Requests by product (`productName`, `totalRequests`) and by organization (`organizationName`, `totalRequests`) |
+
+`organizationCode` is not answered on a row, because a production organization has no local code. `applicationKey` is the key of the local application.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `range` is not supported (`params.parameter` = `range`, `params.reason` = `notSupported`; `params.supported` lists the values). The check runs before any call to production |
+| 404 | resourceNotFound | The project path is not `admin`, the caller has no right page, or the `applicationKey` is unknown |
+| 409 | lifecycleConflict | The application is not in production (`params.reason` = `notInProduction`) |
+
+## cURL Example
+
+```bash
+# Review: read the request, check the readiness and the organization mapping
+curl "https://apinizer.example.com/apiops/projects/admin/applications/app_2d7e9b/promotion-request" \
+  -H "Authorization: Bearer $TOKEN"
+curl "https://apinizer.example.com/apiops/projects/admin/applications/app_2d7e9b/promotion-readiness" \
+  -H "Authorization: Bearer $TOKEN"
+curl "https://apinizer.example.com/apiops/projects/admin/applications/app_2d7e9b/promotion-org-mapping" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Approve into the production organization the mapping suggested
+curl -X POST "https://apinizer.example.com/apiops/projects/admin/applications/app_2d7e9b/actions/approve-promotion" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "prodOrganizationCode": "acme-partners" }'
+
+# Or reject it with a reason
+curl -X POST "https://apinizer.example.com/apiops/projects/admin/applications/app_2d7e9b/actions/reject-promotion" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "reason": "The static IP list is missing the test range." }'
+```
+
+## Permissions
+
+- The caller needs the **Requests** or the **Applications** page of the Portal group of the system permissions, as listed in [Who may call](#who-may-call): **View** for a read, **Manage** for a change
+- `approve-promotion` needs the System Administrator
+- The endpoints answer on the administration path only. Any other project path, and any caller without the page, gets `404 resourceNotFound`
+
+## Related Documentation
+
+- [Applications API](/api-reference/applications)
+- [Consumers & Applications Management API](/api-reference/consumers-and-applications)
+- [Common Contract](/api-reference/apiops-common-contract)

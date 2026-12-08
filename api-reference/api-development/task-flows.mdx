@@ -1,0 +1,558 @@
+---
+title: "Task Flows"
+description: "Lists, reads, creates, replaces and deletes the task flows of a project, previews a replace, and lists the API proxies that route to a flow. Runs, schedules and the run history have their own pages."
+---
+
+## Overview
+
+A task flow is a list of tasks that run in order, plus failure actions that run when a task fails. These calls expose the **Integrations** screen (API Integrator) to other systems. The flow is addressed by its name.
+
+| Call | Path |
+|------|------|
+| [List Task Flows](#list-task-flows) | `GET /apiops/projects/{projectName}/task-flows` |
+| [Get Task Flow](#get-task-flow) | `GET /apiops/projects/{projectName}/task-flows/{taskFlowName}` |
+| [Create Task Flow](#create-task-flow) | `POST /apiops/projects/{projectName}/task-flows` |
+| [Replace Task Flow](#replace-task-flow) | `PUT /apiops/projects/{projectName}/task-flows/{taskFlowName}` |
+| [Preview Replace](#preview-replace) | `POST /apiops/projects/{projectName}/task-flows/{taskFlowName}/change-preview` |
+| [Delete Task Flow](#delete-task-flow) | `DELETE /apiops/projects/{projectName}/task-flows/{taskFlowName}` |
+| [List Usages](#list-usages) | `GET /apiops/projects/{projectName}/task-flows/{taskFlowName}/usages` |
+
+Related pages:
+
+- [Task Flow Executions](/api-reference/api-development/task-flow-executions) - run a flow now, read its run history, delete runs
+- [Task Flow Schedule](/api-reference/api-development/task-flow-schedule) - read, set, pause, resume, stop and remove the schedule
+- [Task Flow Trigger Endpoint](/api-reference/integration-task-flow-endpoint) - start a flow over HTTP through the Integration component
+
+All calls follow the [Common Contract](/api-reference/apiops-common-contract): the error envelope, `errorKey` values, the correlation ID and the paging fields are described there.
+
+## Authentication and permissions
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+Every refusal of a permission is answered as the `404 resourceNotFound` of an unknown project, before the flow name or the body is read.
+
+| Call | Who may call it in a project |
+|------|------------------------------|
+| List, List Executions, Get Schedule | A member with **API_INTEGRATOR** view or manage, the system project manager, and a caller who opens the **Integrations** page of the Administration (API Assets), which the built-in System Administrator and Analyzer roles do |
+| Get, List Usages | A member with **API_INTEGRATOR** view, the system project manager and the system administrator. A member with manage only and the system analyzer get `404` |
+| Create, Replace, Preview Replace, Delete, and every schedule and run call | A member with **API_INTEGRATOR** manage and the system project manager. The system administrator only when the administrator has manage in the project |
+
+## Project scope
+
+`projectName` is the name of a project and the call addresses the flows of that project. Use `admin` for the flows that belong to no project; only the system administrator may do so, and for the reads of the list (List, List Executions, Get Schedule) a caller who opens the **Integrations** page of the Administration. A flow of another project is never found: it answers `404 resourceNotFound`, exactly as an unknown name does.
+
+The `taskFlowName` is matched exactly, and when nothing matches, after trimming blanks. Two flows that carry the same name answer `400 malformedRequest` with `params.reason = ambiguousName`.
+
+## The task flow {#task-flow}
+
+Get, Create and Replace use the same body. Ids are never part of it: references to other records are names, and the trigger token is made by the server and never returned.
+
+| Field | Description |
+|-------|-------------|
+| name | Name of the flow, unique in its project (case-insensitive). It becomes a path segment, so it must not contain `/`, `\`, `;` or `%`, a control character or a line separator, and must not be `.` or `..` (`400 malformedRequest`, `params.reason = invalidName`). See [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names) |
+| description | Description |
+| enabled | Whether the flow runs. A flag left out takes the default on a create and keeps the stored value on a replace |
+| enableTrace | Whether runs are traced |
+| enableEndpoint | Whether the flow can be started through its [trigger endpoint](/api-reference/integration-task-flow-endpoint) |
+| type | Legacy owner kind of the flow (organization or client) |
+| outputKey | Key the output of the flow is stored under |
+| runTaskForOnce | Whether the flow runs once for the whole input instead of once per item |
+| continueOnFail | Whether a calling flow goes on when this flow fails |
+| jsonPathXPathSyntax | JSONPath or XPath expression applied to the output of the flow |
+| tokenSet | Read only. Whether a trigger token is stored. The token itself is never returned. A request that sends `token` answers `400 unknownField` |
+| executableList | The tasks, in run order. See [Tasks](#tasks) |
+| failureActionList | The failure actions, in run order. They are tasks of the same kinds |
+
+### Tasks {#tasks}
+
+Every task carries a `typeId` that selects its type, the fields every task shares, and the fields of its type.
+
+| Field | Description |
+|-------|-------------|
+| typeId | Type of the task: `API_CALL`, `DB_SELECT`, `DB_INSERT_UPDATE_DELETE`, `DB_STORED_PROCEDURE`, `ELASTICSEARCH_INDEX`, `MAIL_SEND`, `KAFKA_SEND`, `GRAYLOG_SEND`, `LINUX_SCRIPT`, `NOTIFICATION`, `OPSGENIE_ALERT_CREATE_V2`, `RABBITMQ_SEND`, `ACTIVEMQ_SEND`, `LOGBACK_APPEND`, `SCRIPT`, `SNMP`, `SYSLOG_SEND`, `WEBHOOK_SEND`, `FTP_READ_FILE`, `FTP_LIST_FILE`, `TASK_FLOW_MANAGER` (a flow stored inside this one). `UNKNOWN` is returned for a stored task this API cannot read and is read only. A missing `typeId` answers `400 malformedRequest` with `params.reason = required`; an unknown one with `params.reason = unknownType` |
+| name | Name of the task |
+| description | Description of the task |
+| enabled | Whether the task runs |
+| outputKey | Key the output of the task is stored under for the next tasks |
+| runTaskForOnce | Whether the task runs once for the whole input instead of once per item |
+| continueOnFail | Whether the flow goes on when this task fails |
+| jsonPathXPathSyntax | JSONPath or XPath expression applied to the output of the task |
+| enableTrace | Whether the run of the task is traced |
+
+The fields of each type:
+
+| typeId | Fields of the type |
+|--------|--------------------|
+| API_CALL | `baseUrl`, `endpointUrl`, `httpMethod`, `timeout` (seconds), `headers` (`name`, write-only `value`, read-only `valueSet`), `parameters` (`name`, `type`, write-only `value`, read-only `valueSet`), `requestBodyType`, `urlEncodedList` (`key`, `description`, `type`, write-only `value`, read-only `valueSet`), `requestBody`, `certificateEnabled`, `certificateName`, write-only `uploadedCertificateContent` and `uploadedCertificatePassword` with the read-only flags `uploadedCertificateContentSet` and `uploadedCertificatePasswordSet` |
+| DB_SELECT, DB_INSERT_UPDATE_DELETE, DB_STORED_PROCEDURE | `connectionName`, `statement`, `parameterList`, `queryTimeout` (seconds), `exampleResponse`, `parsed`, `databaseType`, and the [shared fields of the connector tasks](#connector-fields) |
+| ELASTICSEARCH_INDEX, GRAYLOG_SEND, KAFKA_SEND, RABBITMQ_SEND, ACTIVEMQ_SEND, SYSLOG_SEND, WEBHOOK_SEND, LOGBACK_APPEND | The [shared fields of the connector tasks](#connector-fields) |
+| MAIL_SEND | `connectionName`, `from`, `toList`, `subject`, `content`, `html`, `highImportance` |
+| SNMP | `connectionName`, `message` |
+| LINUX_SCRIPT | `connectionName`, `script` |
+| SCRIPT | `scriptType`, `script` |
+| NOTIFICATION | `allUser`, `targetUserLogins` (logins of the notified users; a user that no longer exists is left out), `title`, `message`, `notificationType` |
+| OPSGENIE_ALERT_CREATE_V2 | `message`. A deprecated task; its connection is not returned |
+| FTP_READ_FILE, FTP_LIST_FILE | `connectionName`, `caseInsensitive`, `searchType`, `searchPattern`, `returnType`, `maxFileSizeKB`; `FTP_READ_FILE` adds `outputFormat` |
+| TASK_FLOW_MANAGER | The fields of a flow (`name`, `description`, `enabled`, `enableTrace`, `enableEndpoint`, `type`, `outputKey`, `runTaskForOnce`, `continueOnFail`, `jsonPathXPathSyntax`, read-only `tokenSet`, `executableList`, `failureActionList`). Flows can be nested up to 8 levels |
+| UNKNOWN | Read only. `storedType` carries the type the task is stored with |
+
+#### Shared fields of the connector tasks {#connector-fields}
+
+| Field | Description |
+|-------|-------------|
+| connectionName | Name of the connection: the project's connection, else the Administration's |
+| content | Content that is sent |
+| enableApiProxyTrafficLogSettingDetail | Whether `apiProxyTrafficLogSettingDetail` applies |
+| apiProxyTrafficLogSettingDetail | Which parts of the traffic are sent |
+| enableApiProxyTrafficPrivacySetting | Whether `apiProxyTrafficPrivacySettings` applies |
+| apiProxyTrafficPrivacySettings | Privacy settings: `enabled`, `privacyDefinitionList`, write-only `salt` and read-only `saltSet` |
+| enableLogDisabledFieldsOnBlock | Whether disabled fields are logged when a request is blocked |
+| enableLogDisabledFieldsOnFailure | Whether disabled fields are logged when a request fails |
+| enableExportAll | Whether everything is exported |
+| enableFailoverConnector | Whether a failover connection is used when the connection fails |
+| failoverExecutableType | Type of the failover connection |
+| failoverConnectionName | Name of the failover connection |
+| failoverDatabaseType | Database type of a database failover connection |
+
+:::note
+
+A secret is write-only: the value of an API call header, query parameter or url-encoded field, an uploaded certificate and its password, and a privacy salt are never returned. A read carries the flag with the ending `Set` (`valueSet`, `saltSet` and so on) that says whether a value is stored. A reference to a record the project cannot name is left out of a read.
+
+:::
+
+### Writing a body {#writing-a-body}
+
+- Connections and the certificate of an API call are given by name: the project's record first, then the Administration's. A name the project cannot use answers `400 malformedRequest` with `params.reason = referenceNotResolved`, the same as an unknown name.
+- Users of a notification are given by login, and any user may be named.
+- A null element in a list, at any depth, answers `400 malformedRequest` with `params.reason = nullElement`.
+- A task of the type `UNKNOWN` answers `400 malformedRequest` with `params.reason = readOnlyType`.
+- A flow nested deeper than 8 levels answers `400 malformedRequest` with `params.reason = nestingTooDeep`.
+- A request body must not carry a field the call does not know (`400 unknownField`). A `GET` answer can be sent back as it is: the read-only flags are ignored.
+
+## List Task Flows {#list-task-flows}
+
+Lists the task flows of the project. A row carries no tasks and no trigger token.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/task-flows
+```
+
+### Path and Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the flows that belong to no project |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are sorted by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "nightly-order-sync",
+      "description": "Copies the orders of the day to the warehouse system",
+      "enabled": true,
+      "enableTrace": false,
+      "enableEndpoint": true,
+      "taskCount": 3,
+      "failureActionCount": 1,
+      "cronExpression": "0 0 2 * * ?"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Name of the task flow |
+| description | string | Description |
+| enabled | boolean | Whether the flow runs. A flow that never stored the flag counts as enabled |
+| enableTrace | boolean | Whether runs are traced |
+| enableEndpoint | boolean | Whether the flow can be started through its endpoint |
+| taskCount | integer | Number of tasks |
+| failureActionCount | integer | Number of failure actions |
+| cronExpression | string | Cron expression of the schedule, when the flow has one |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `size` above `200` (`params.reason = pageSizeTooLarge`), a negative `page` |
+| 404 | resourceNotFound | The project is unknown, or the caller may not list the flows of it |
+
+## Get Task Flow {#get-task-flow}
+
+Reads one task flow with its tasks and failure actions in order. The flow is read as it is stored; the call does not ask the integration server (the [schedule](/api-reference/api-development/task-flow-schedule#get-schedule) does).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/task-flows/{taskFlowName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the flows that belong to no project |
+| taskFlowName | string | Yes | Name of the task flow |
+
+### Response (200 OK)
+
+The body is the [task flow](#task-flow).
+
+```json
+{
+  "name": "nightly-order-sync",
+  "description": "Copies the orders of the day to the warehouse system",
+  "enabled": true,
+  "enableTrace": false,
+  "enableEndpoint": true,
+  "outputKey": "result",
+  "runTaskForOnce": false,
+  "continueOnFail": false,
+  "tokenSet": true,
+  "executableList": [
+    {
+      "typeId": "API_CALL",
+      "name": "Fetch orders",
+      "enabled": true,
+      "outputKey": "orders",
+      "baseUrl": "https://orders.internal.example.com",
+      "endpointUrl": "/v1/orders",
+      "httpMethod": "GET",
+      "timeout": 30,
+      "headers": [
+        { "name": "X-Api-Key", "valueSet": true }
+      ],
+      "certificateEnabled": false
+    }
+  ],
+  "failureActionList": [
+    {
+      "typeId": "MAIL_SEND",
+      "name": "Mail the operations team",
+      "enabled": true,
+      "connectionName": "ops-smtp",
+      "from": "integration@example.com",
+      "toList": ["ops@example.com"],
+      "subject": "Order sync failed",
+      "content": "The nightly order sync failed.",
+      "html": false,
+      "highImportance": true
+    }
+  ]
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two flows carry the name (`params.reason = ambiguousName`) |
+| 404 | resourceNotFound | The project or the flow is unknown, or not visible to the caller |
+
+## Create Task Flow {#create-task-flow}
+
+Adds a task flow to the project with its tasks and failure actions. The flow is neither scheduled nor run: use [Set Schedule](/api-reference/api-development/task-flow-schedule#set-schedule) and [Run Task Flow](/api-reference/api-development/task-flow-executions#run-task-flow).
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/task-flows
+```
+
+### Request Body
+
+The [task flow](#task-flow) and its tasks, as described in [Writing a body](#writing-a-body). Only `name` is required by the flow itself; each task has the fields its type needs. A flag, enum or number that is left out takes the default of the model.
+
+```json
+{
+  "name": "nightly-order-sync",
+  "description": "Copies the orders of the day to the warehouse system",
+  "enabled": true,
+  "enableEndpoint": true,
+  "executableList": [
+    {
+      "typeId": "API_CALL",
+      "name": "Fetch orders",
+      "baseUrl": "https://orders.internal.example.com",
+      "endpointUrl": "/v1/orders",
+      "httpMethod": "GET",
+      "timeout": 30,
+      "headers": [
+        { "name": "X-Api-Key", "value": "${orders_api_key}" }
+      ]
+    }
+  ]
+}
+```
+
+### Response (201 Created)
+
+The `Location` header is the address of the new flow. The body is the common write envelope; `result` is the flow as [Get Task Flow](#get-task-flow) returns it. This call stores the configuration only and reports no `runtimeDeployment` and no `resourceVersion`.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "name": "nightly-order-sync",
+    "enabled": true,
+    "enableEndpoint": true,
+    "tokenSet": true,
+    "executableList": [
+      {
+        "typeId": "API_CALL",
+        "name": "Fetch orders",
+        "baseUrl": "https://orders.internal.example.com",
+        "endpointUrl": "/v1/orders",
+        "httpMethod": "GET",
+        "timeout": 30,
+        "headers": [
+          { "name": "X-Api-Key", "valueSet": true }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | A field is missing or wrong. `params.parameter` names it. `params.reason` is `required` (no body, no name or no `typeId`), `invalidName`, `nullElement`, `referenceNotResolved`, `ambiguousName` (a reference name matches two records), `readOnlyType`, `nestingTooDeep` or `unknownType` |
+| 400 | unknownField | The body has a field the call does not know, for example `token` |
+| 404 | resourceNotFound | The project is unknown, or the caller may not create flows in it |
+| 409 | duplicateName | Another flow of the project uses the name (case-insensitive) |
+
+## Replace Task Flow {#replace-task-flow}
+
+Replaces a task flow: the body replaces the flow, its tasks and its failure actions. Send them as [Get Task Flow](#get-task-flow) returns them.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/task-flows/{taskFlowName}
+```
+
+### Request Body
+
+The same body as [Create Task Flow](#create-task-flow). A different `name` renames the flow; its schedule follows it. The schedule is not changed otherwise.
+
+How the body is matched with the stored flow:
+
+- A task of the body is matched to a stored task of the same `typeId` and name (trimmed; in order when they repeat), separately in each list and in each nested flow.
+- A matched task keeps what the body does not carry: the mTLS settings, form data, binary body, assertions and test item of an API call, a nested flow's token, and a reference the project cannot name when its name is left out.
+- A task without a match is new and has none of these. A stored task without a match is removed. A task whose `typeId` changed is new, so no stored secret goes with it.
+- A flag, enum or number that is left out keeps the stored value. Text and lists are replaced.
+- An empty secret keeps the stored value of the matched task: a header (by name, case-insensitive), a query parameter or url-encoded field (by name), the uploaded certificate, its password and the privacy salt.
+- The value must be sent again when the element was renamed in place, and for every kept value of an API call whose `baseUrl` or `endpointUrl` changes (`400 malformedRequest`, `params.reason = secretReentryRequired`).
+
+### Response (200 OK)
+
+The write envelope with the stored flow in `result`, as in [Create Task Flow](#create-task-flow) without the `Location` header.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The reasons of [Create Task Flow](#create-task-flow), and `secretReentryRequired` |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project or the flow is unknown, or not visible to the caller |
+| 409 | duplicateName | The new name is used by another flow of the project |
+| 409 | lifecycleConflict | The stored flow holds a task this API cannot read (`params.reason = storedTaskUnreadable`, `params.parameter` names its place). Change that flow on the screen |
+
+## Preview Replace {#preview-replace}
+
+Shows what [Replace Task Flow](#replace-task-flow) would change, without storing, scheduling or sending anything. Call it before the replace with the same body.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/task-flows/{taskFlowName}/change-preview
+```
+
+### Request Body
+
+The body of [Replace Task Flow](#replace-task-flow). It is checked by the same steps, so its refusals are the refusals of the replace.
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `true` when the replace would change the stored flow |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the fields |
+
+Each change carries:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| path | string | Where the change is. A task is addressed by its `typeId` and name, for example `executableList/API_CALL Fetch orders/timeout` |
+| label | string | Readable field name, when there is one |
+| kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| before | string | The stored value |
+| after | string | The value the replace stores |
+| masked | boolean | `true` for a secret. The secret changed, and no value is returned |
+
+A changed, added or removed secret is listed under the root `secrets`, masked and without a value.
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "description",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "before": "Copies the orders of the day to the warehouse system",
+      "after": "Copies the orders of the day to the warehouse and the billing system",
+      "masked": false
+    },
+    {
+      "path": "executableList/API_CALL Fetch orders/timeout",
+      "kind": "CHANGED",
+      "valueType": "NUMBER",
+      "before": "30",
+      "after": "60",
+      "masked": false
+    }
+  ]
+}
+```
+
+### Errors
+
+The errors of [Replace Task Flow](#replace-task-flow).
+
+## Delete Task Flow {#delete-task-flow}
+
+Deletes a task flow and its schedule.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/task-flows/{taskFlowName}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS"
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 404 | resourceNotFound | The project or the flow is unknown, or not visible to the caller |
+| 409 | dependencyConflict | An API proxy still routes to the flow. `params.reason = taskFlowInUse` |
+
+The refusal carries the users in `params`:
+
+| Field | Description |
+|-------|-------------|
+| params.usages | Names of the API proxies of this project that route to the flow, at most 5. Present only when the caller may read the flow (the rule of [Get Task Flow](#get-task-flow)) |
+| params.listed | Number of names in `usages` |
+| params.total | Every API proxy that routes to the flow |
+| params.otherProjects | API proxies of other projects that route to it |
+| params.noAccess | Number of API proxies of this project that are counted but not named, when the caller may not read the flow |
+
+```json
+{
+  "status": "FAILURE",
+  "errorKey": "dependencyConflict",
+  "message": "error.dependencyConflict",
+  "params": {
+    "reason": "taskFlowInUse",
+    "project": "finance",
+    "taskFlow": "nightly-order-sync",
+    "usages": ["OrdersAPI"],
+    "listed": 1,
+    "otherProjects": 0,
+    "noAccess": 0,
+    "total": 1
+  },
+  "correlationId": "7f1c9e2a-8f43-4d2e-9a11-6b5d0c3e2f77"
+}
+```
+
+:::note
+
+The record is deleted first, then the integration server is asked to remove the schedule. When the integration server does not answer, the flow is deleted all the same and its trigger stays on the integration server, where it finds no flow to run.
+
+:::
+
+## List Usages {#list-usages}
+
+Lists the API proxies of the flow's project that route to the flow. Call it before you change or delete a flow.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/task-flows/{taskFlowName}/usages
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are sorted by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    { "apiProxyName": "OrdersAPI" }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["apiProxyName,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| apiProxyName | string | Name of the API proxy |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `size` above `200`, a negative `page`, or two flows carry the name |
+| 404 | resourceNotFound | The project or the flow is unknown, or not visible to the caller |
+
+## Related Documentation
+
+- [Task Flow Executions](/api-reference/api-development/task-flow-executions)
+- [Task Flow Schedule](/api-reference/api-development/task-flow-schedule)
+- [Common Contract](/api-reference/apiops-common-contract)
+- [Task Flow Design](/en/integrations/api-integrator-task-flow-builder/task-flow-design) - Admin guide

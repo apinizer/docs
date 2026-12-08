@@ -1,0 +1,220 @@
+---
+title: "Promotion Mappings"
+description: "List and read promotion mappings with the names of their remote records, delete a mapping, and copy a mapping."
+---
+
+## Overview
+
+A promotion mapping says what is copied from which installation and project to which (**Administration > Promotion > Mappings**). The rules that every promotion endpoint shares (System Administrator only, addressing by name, failed remote calls) are on [Promotion API](/api-reference/promotion-apis).
+
+| Call | Path |
+|------|------|
+| [List Mappings](#list-mappings) | `GET /apiops/promotion/mappings` |
+| [Get Mapping](#get-mapping) | `GET /apiops/promotion/mappings/{mappingName}` |
+| [Delete Mapping](#delete-mapping) | `DELETE /apiops/promotion/mappings/{mappingName}` |
+| [Copy Mapping](#copy-mapping) | `POST /apiops/promotion/mappings/{mappingName}/actions/clone` |
+
+Every call requires a Personal API Access Token of a System Administrator.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+## Mapping fields {#fields}
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | The name, exact |
+| description | string | Description |
+| promotionType | string | `PROXY`, `GROUP`, `CREATOR_DB2API`, `CREATOR_SCRIPT` or `CREATOR_MOCK` |
+| sourceInstanceName, targetInstanceName | string | The installations, named by this installation's store |
+| sourceProjectName, targetProjectName | string | The remote projects, read from the installations |
+| sourceObjectName, targetObjectName | string | The source and target API proxy, group or creator (by `promotionType`) |
+| deploymentEnvironments | array | Target environments: `environmentName` (read from the target installation; `null` when it could not be read) and `selectedForDeploy` |
+| replaceRules | array | The JSONPath replace rules: `jsonPath` and `replaceValue`. A value set on a secret member (a password, a key) is `******` |
+| excludedFields | array | The fields left out of the copy: `path` and `builtin` |
+| dependencies | array | The dependency decisions, see below |
+| lastExecutionTime | string | Time of the last execution, ISO-8601 UTC |
+| createdBy, createdDate, lastModifiedBy, lastModifiedDate | string | Audit fields |
+| unresolvedReferences | string array | The fields whose remote name could not be read: the installation did not answer, or no longer has the record. A field of a list row is named by its index, as `deploymentEnvironments[0].environmentName` or `dependencies[2].sourceName` |
+| remote | object | Present when an installation the mapping names could not be read: `success` (`false`) and `reason` (`notConfigured`, `timeout` or `unreachable`). The mapping's own fields are still answered |
+
+Each item of `dependencies`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| type | string | `GLOBAL_POLICY`, `POLICY_GROUP`, `CERTIFICATE`, or the object type of the dependency (`ApiProxy`, `Db2Api`, `ScriptApi`, `MockApi`, `Connection`) |
+| kind | string | For a certificate its kind (`CERTIFICATE`, `KEY_STORE`, `CRYPTO_KEY_INFO` or `JWK`); for a global policy its policy type, the simple name of the policy class (for example `PolicyScript`). Absent for the other types |
+| sourceName | string | The source record's name. A global policy, policy group or certificate decision answers the name it stored. An object dependency is named by the source installation on every read, and is `null` when it could not be read |
+| targetName | string | The target record's name, the same way (the target installation names an object dependency) |
+| createNew | boolean | Whether the dependency is created new on the target. Absent for an object dependency |
+
+The names of remote records (projects, API proxies, groups, creators, target environments, and the API proxies, creators and connections of object dependencies) are read from the installations on every read, with one name lookup per installation and record kind. An installation that does not answer is not asked again for the page: each installation costs at most one timeout per read.
+
+## List Mappings {#list-mappings}
+
+### Endpoint
+
+```
+GET /apiops/promotion/mappings
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| name | string | No | Exact mapping name |
+| sourceInstanceName | string | No | Exact name of the source instance. Unknown: `404 resourceNotFound` (`params.promotionInstance`) |
+| targetInstanceName | string | No | Exact name of the target instance. Unknown: `404` |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+Rows are sorted by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "OrdersAPI to Production",
+      "description": "Promotes the orders API",
+      "promotionType": "PROXY",
+      "sourceInstanceName": "Staging",
+      "targetInstanceName": "Production",
+      "sourceProjectName": "Payments",
+      "targetProjectName": "Payments",
+      "sourceObjectName": "OrdersAPI",
+      "targetObjectName": "OrdersAPI",
+      "deploymentEnvironments": [
+        { "environmentName": "production", "selectedForDeploy": true }
+      ],
+      "replaceRules": [
+        { "jsonPath": "$.routing.address", "replaceValue": "https://orders.internal.example.com" }
+      ],
+      "excludedFields": [
+        { "path": "description", "builtin": false }
+      ],
+      "dependencies": [
+        { "type": "GLOBAL_POLICY", "kind": "PolicyScript", "sourceName": "Default Script", "targetName": "Default Script", "createNew": false }
+      ],
+      "lastExecutionTime": "2027-01-10T14:00:00Z",
+      "createdBy": "admin",
+      "createdDate": "2026-11-02T10:15:00Z",
+      "lastModifiedBy": "admin",
+      "lastModifiedDate": "2026-12-01T09:00:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+The call reads the target installations, so it is slower than a stored list. See [Mapping fields](#fields) for `unresolvedReferences` and `remote`.
+
+## Get Mapping {#get-mapping}
+
+### Endpoint
+
+```
+GET /apiops/promotion/mappings/{mappingName}
+```
+
+### Response (200 OK)
+
+One mapping, with the [fields](#fields) above. The copy made by [Copy Mapping](#copy-mapping) answers this address as its `Location`.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName`, `params.parameter = mappingName` |
+| 403 | permissionDenied | The caller is not a System Administrator |
+| 404 | resourceNotFound | No mapping has the name (`params.promotionMapping`) |
+| 503 | temporarilyUnavailable | `params.reason = promotionUnavailable` |
+
+## Delete Mapping {#delete-mapping}
+
+Deletes a mapping. A mapping with a pending, waiting-for-approval, scheduled or running execution is not deleted. Ended executions keep their record.
+
+### Endpoint
+
+```
+DELETE /apiops/promotion/mappings/{mappingName}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "changed": true
+}
+```
+
+The call answers `200` with the write envelope, not `204`.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName`, `params.parameter = mappingName` |
+| 403 | permissionDenied | The caller is not a System Administrator |
+| 404 | resourceNotFound | No mapping has the name |
+| 409 | dependencyConflict | `params.reason = mappingHasActiveExecutions`: `params.executions` lists at most 5 `executionId` values and `params.executionCount` the total. Reject, cancel or wait for those executions first ([Reject Execution](/api-reference/promotion/executions#reject-execution), [Cancel Execution](/api-reference/promotion/executions#cancel-execution)) |
+| 503 | temporarilyUnavailable | `params.reason = promotionUnavailable` |
+
+The screen deletes such a mapping and the execution then stays running for ever; this call does not. Running or pending executions are cancelled on the screen only.
+
+## Copy Mapping {#copy-mapping}
+
+Copies a mapping, as the Copy action of the mapping list does. The copy is named `<name> (Copy)`, or `<name> (Copy n)` with the first free `n`. It holds the same description, source and target installations, source and target remote projects and API proxies, replace rules, excluded fields, deployment environments, and global policy, policy group and certificate mappings. The run state (last error, last execution time, wizard step) is not copied.
+
+### Endpoint
+
+```
+POST /apiops/promotion/mappings/{mappingName}/actions/clone
+```
+
+The call takes no body.
+
+### Response (201 Created)
+
+A `Location` header points to `/apiops/promotion/mappings/{name}` of the copy.
+
+```json
+{
+  "status": "SUCCESS",
+  "changed": true,
+  "result": {
+    "sourceMappingName": "OrdersAPI to Production",
+    "name": "OrdersAPI to Production (Copy)"
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.sourceMappingName | string | The mapping that was copied |
+| result.name | string | The name of the copy |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName`, `params.parameter = mappingName` |
+| 403 | permissionDenied | The caller is not a System Administrator |
+| 404 | resourceNotFound | No mapping has the name |
+| 409 | lifecycleConflict | `params.reason = copyWouldDropFields`: the mapping's type is not `PROXY`, or it has dependency mappings. `params.fields` lists `promotionType` and `dependencyMappings`. The screen's copy would drop them and promote something else, so this call refuses |
+| 409 | duplicateName | `params.reason = copyNameTaken`, `params.sourceMappingName`: another copy took the name at the same moment. Call again |
+| 503 | temporarilyUnavailable | `params.reason = promotionUnavailable` |
+
+## Related Documentation
+
+- [Promotion API](/api-reference/promotion-apis)
+- [Promotion Instances](/api-reference/promotion/instances)
+- [Promotion Executions](/api-reference/promotion/executions)

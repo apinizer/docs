@@ -1,0 +1,670 @@
+---
+title: "Alerts"
+description: "Lists, reads, creates, replaces and deletes the alerts of a project (Monitoring > Alerts), previews a replace, enables or disables an alert, sets its maintenance window, and reads or deletes its evaluation history."
+---
+
+## Overview
+
+An alert evaluates a trigger on a schedule (a node CPU percentage, a certificate expiry, an AI cost threshold and so on) and runs its notification actions when the threshold is exceeded. These calls manage the alerts of **Monitoring > Alerts**.
+
+| Call | Path |
+|------|------|
+| [List Alerts](#list-alerts) | `GET /apiops/projects/{projectName}/monitoring/alerts` |
+| [Get Alert](#get-alert) | `GET /apiops/projects/{projectName}/monitoring/alerts/{alertName}` |
+| [Create Alert](#create-alert) | `POST /apiops/projects/{projectName}/monitoring/alerts` |
+| [Update Alert](#update-alert) | `PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}` |
+| [Preview Change](#preview-change) | `POST /apiops/projects/{projectName}/monitoring/alerts/{alertName}/change-preview` |
+| [Delete Alert](#delete-alert) | `DELETE /apiops/projects/{projectName}/monitoring/alerts/{alertName}` |
+| [Update Status](#update-status) | `PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}/status` |
+| [Set Maintenance Window](#set-maintenance-window) | `PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}/maintenance-window` |
+| [List History](#list-history) | `GET /apiops/projects/{projectName}/monitoring/alerts/{alertName}/history` |
+| [Delete History](#delete-history) | `DELETE /apiops/projects/{projectName}/monitoring/alerts/{alertName}/history` |
+
+Running a check now is not part of the Management API.
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The rules are those of the Alerts screen:
+
+- **List and Get**: a system role with the **Alert** page, the system project manager role, or **MONITORING** view or manage in the project.
+- **List History**: only a system role with the **Alert** page (view), in a project and under `admin`.
+- **Create, Update, Preview Change, Delete, Update Status and Set Maintenance Window**: only a system role with the **Alert** page and manage, in a project and under `admin`. A project member with **MONITORING** manage and the system project manager get `404`.
+- **Delete History**: only the System Administrator role.
+
+A caller without the permission gets `404 resourceNotFound`. See [Permissions](/api-reference/monitoring#permissions).
+
+## Scope {#scope}
+
+An alert is addressed by its name in the project of the path. With `admin` as `projectName`, the alerts of the Administration menu are addressed.
+
+The Alerts screen stores every new alert in the Administration menu, so a project path is usually empty. Only the AI triggers other than the catalog drift counts read the data of the alert's own project. Every other trigger (pods, nodes, Elasticsearch, MongoDB, gateway workers, certificates, identity sources) reads the whole installation. On a project path:
+
+- the last value, the breached count, the worst object, the last error message, and the messages of the history rows of such an alert are not answered. They are listed in `notAnswered` with the reason `installationData`;
+- such a trigger cannot be chosen on a create (`400 installationTriggerAdminOnly`): create the alert under `admin`. An alert that is already stored with such a trigger keeps it on an update.
+
+## Alert Object {#alert-object}
+
+The list, the detail and every write answer use one object. A body read from a `GET` answer can be sent back to a write call.
+
+| Field | Type | Write | Description |
+|-------|------|-------|-------------|
+| name | string | Required | Name of the alert. Trimmed. Unique in the scope, compared ignoring case. A name that a URL path cannot carry is refused (see [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names)) |
+| description | string | Optional | Description |
+| triggerType | string | Required | What the alert evaluates. See [Trigger types](#trigger-types) |
+| category | string | Read-only | `INFRASTRUCTURE`, `PLATFORM` or `AI`: the group of the trigger type. It follows `triggerType` |
+| applicationLogType | string | Optional | The application log type, for `APPLICATION_LOGS_COUNT` |
+| unsentLogTypes | array | Optional | The record types that the Unsent Traffic Logs alert watches. Empty means every type |
+| threshold | integer | Optional on create, required on replace | Threshold of the trigger. Left out on a create: `1` (`0` for `GATEWAY_DEADLOCK_COUNT`) |
+| enabled | boolean | Create only | Whether the alert is evaluated. Absent on a create: `true`. A replace keeps the stored value |
+| connectionName | string | Optional | Name of the Elasticsearch connection an Elasticsearch trigger reads. A connection of the project or of the Administration menu |
+| environmentName | string | Optional | Name of the environment a gateway diagnostics trigger reads. Absent: every published environment. An environment of the project or of no project |
+| scope | string | Optional | Scope of an AI alarm: `project`, `app` (one API Proxy, the AI gateway), `credential_organization` or `credential` |
+| scopeTarget | string | Optional | Target of an AI alarm in its scope: the project name, the API Proxy name, the organization code, or the consumer key. Needs `scope` |
+| bucketPeriod | string | Optional | Look-back window of the five AI Elasticsearch count triggers (`AI_PII_DETECTION_COUNT`, `AI_GUARDRAIL_HIT_COUNT`, `AI_PROVIDER_FAILOVER_COUNT`, `AI_QUOTA_SOFTCAP_COUNT`, `AI_QUOTA_ALERT_COUNT`): `minute` (1 minute), `day` (24 hours) or `month` (30 days). Absent or any other value: 1 hour. Other triggers ignore it |
+| trafficFilter | array | Optional | Traffic filter of an AI Elasticsearch count trigger: conditions as in a traffic log search, with API Proxies by name. See [Traffic filter](#traffic-filter) |
+| ifNoData | string | Optional | What an evaluation without data does: `KEEP_LAST_STATE` (default), `NOTIFY_NO_DATA`, `TREAT_AS_VIOLATION` or `TREAT_AS_NORMAL` |
+| executeForEachViolation | boolean | Optional | `true`: the actions run for every violating evaluation. `false` (default): only when the result series changes |
+| maintenanceWindow | object | Optional | Daily maintenance window: the alert is still evaluated and its notifications are suppressed inside it. `start`, `end` as `HH:mm` and `zoneId` |
+| actionList | array | Read-only | The notification actions: `type` and `name` of each. Nothing of their addresses, headers, recipients or templates |
+| checkCron | string | Required | The check interval: a Quartz cron expression, seconds first, run in `checkTimeZone`. For example `0 */5 * ? * *` is every 5 minutes. The screen sets no minimum interval |
+| checkTimeZone | string | Read-only | The time zone that the Manager schedules cron triggers in |
+| lastEvaluationValue | number | Read-only | Value of the last evaluation |
+| lastEvaluationResult | string | Read-only | `THRESHOLD_EXCEEDED`, `THRESHOLD_NOT_EXCEEDED`, `AN_ERROR_OCCURRED`, `NO_DATA` or `SUPPRESSED` |
+| lastBreachedCount | integer | Read-only | Objects in breach at the last evaluation |
+| lastWorstObjectName | string | Read-only | Worst object of the last evaluation |
+| runInfo | object | Read-only | The run summary. See below |
+| scheduleMissing | boolean | Read-only | Only on the answer of a write. `true` when the alert is enabled and the scheduler does not hold its check job on `checkCron` after the write. The alert is stored but will not run until its job is set up, for example by sending it again with [Update Alert](#update-alert). Absent when the scheduler could not be read after the write |
+| notAnswered | object | Read-only | Fields that are not answered, with the reason. See below |
+
+**runInfo**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| lastResult | string | Result of the last evaluation |
+| lastWarmingUp | boolean | Whether the last evaluation was still collecting data |
+| lastRunAt | string | When the alert was last evaluated |
+| lastResultSince | string | Start of the unbroken run of the last result. A lower bound when `sinceLowerBound` is `true` |
+| sinceLowerBound | boolean | Whether `lastResultSince` is only a lower bound |
+| nextRunAt | string | Next scheduled evaluation (UTC), computed in `checkTimeZone`. Absent when the alert is disabled or its interval cannot be read |
+| recentRuns | array | The last 12 evaluations, oldest first. Each has `at`, `result` and `warmingUp` |
+| executions24h, violations24h, errors24h | integer | Evaluations, violations and errors of the last 24 hours |
+| health | string | Health of the last 24 hours |
+| lastErrorMessage | string | The last error message, cleaned |
+
+**notAnswered** is a map from a field name to the reason:
+
+| Reason | Meaning |
+|--------|---------|
+| unresolvedReference | A stored reference (connection, environment, AI alarm target) that the scope cannot name. The field is absent |
+| storedCriteriaUnreadable | The stored traffic filter holds a condition that this API cannot express (`trafficFilter`) |
+| installationData | The field holds data of the whole installation and is not answered on a project path |
+| unknown | The alert has no stored check interval (`checkCron`) |
+
+### Trigger types {#trigger-types}
+
+| Category | Trigger types |
+|----------|---------------|
+| INFRASTRUCTURE | `HEALTH_STATUS_POD`, `HEALTH_STATUS_NODE`, `HEALTH_STATUS_ELASTICSEARCH`, `CPU_PERCENTAGE_K8S_NODE`, `CPU_PERCENTAGE_ELASTICSEARCH`, `DISK_PERCENTAGE_ELASTICSEARCH`, `HEAP_PERCENTAGE_ELASTICSEARCH`, `SHARD_PERCENTAGE_ELASTICSEARCH`, `DISK_PERCENTAGE_MONGODB`, `GATEWAY_THREAD_COUNT`, `GATEWAY_HEAP_USAGE_PERCENTAGE`, `GATEWAY_DEADLOCK_COUNT`, `GATEWAY_EXECUTOR_POOL_SATURATION_PERCENTAGE`, `GATEWAY_CONNECTION_POOL_USAGE_PERCENTAGE`, `GATEWAY_GC_TIME_PERCENTAGE` |
+| PLATFORM | `ELASTICSEARCH_LOGS_EXIST_IN_DATABASE`, `REMAINING_EXPIRATION_DAYS_SSL`, `REMAINING_EXPIRATION_DAYS_JWK`, `REMAINING_EXPIRATION_DAYS_LICENSE`, `APPLICATION_LOGS_COUNT`, `IDENTITY_SYNC_FAILED`, `IDENTITY_SYNC_UNLINKED_RATIO`, `LDAP_CONNECTION_UNHEALTHY` |
+| AI | `AI_TOKEN_USAGE_PERCENTAGE`, `AI_COST_DAILY_THRESHOLD`, `AI_GUARDRAIL_HIT_COUNT`, `AI_PII_DETECTION_COUNT`, `AI_PROVIDER_FAILOVER_COUNT`, `AI_QUOTA_SOFTCAP_COUNT`, `AI_QUOTA_ALERT_COUNT`, `AI_MCP_CATALOG_DRIFT_COUNT`, `AI_A2A_CATALOG_DRIFT_COUNT`, `AI_SHADOW_ASSET_COUNT`, `MCP_TOOL_APPROVAL_PENDING_COUNT`, `MCP_TOOL_APPROVAL_REJECTED_COUNT` |
+
+### Traffic filter {#traffic-filter}
+
+`trafficFilter` is a list of conditions in the form of a traffic log search. It applies only to the AI Elasticsearch count triggers; on any other trigger a non-empty filter answers `400 notForTriggerType` (a filter that is the stored one sent back from a `GET` answer is accepted and dropped by the save, as on the screen).
+
+A condition is either a group or a leaf:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| conditionType | string | A group: `AND`, `OR` or `NOT` (required), with a non-empty `criteriaList` and no `criteriaType`. A leaf: `VALUE` or absent |
+| criteriaList | array | The conditions of a group |
+| criteriaType | string | What a leaf tests, as on the Queries screen, for example `STATUS_CODE`, `ERROR_TYPE`, `API_PROXY_NAME`, `TIME`, `LOG_FIELD`, `RESULT_TYPE`, `CORRELATION_ID` |
+| operator | string | The comparison operator: `LT`, `LE`, `GT`, `GE`, `EQ`, `NE`, `STARTS_WITH`, `ENDS_WITH`, `BETWEEN`, `CONTAINS`, `NOT_CONTAINS`, `IS_EMPTY`, `IS_NOT_EMPTY`, `IS_EXISTS`, `IS_NOT_EXISTS`, `IN`, `NOT_IN`, `CONTAINS_WORD` |
+| firstValue, secondValue | integer | Numeric values |
+| textValue | string | Text value, at most 1024 characters. With the operator `IN` or `NOT_IN`, a list of at most 100 values separated by `#` |
+| apiProxyNames | array | API Proxy names, for `API_PROXY_NAME`, at most 100. Resolved in the project of the path. Under `admin`, a name stands for the API Proxies of that name in every project |
+| apiTypes | array | API types, for `API_TYPE`, at most 100 |
+| logField | string | Log field key, for `LOG_FIELD` |
+| messageLocation, messagePart, timePart, parentErrorType, httpMethod | string | Further settings of some `criteriaType` values |
+
+At most 100 conditions and 8 levels. These are refused with `400 malformedRequest`: content conditions (`KEYWORD`), conditions on a caller identity (a user name or API key, a client IP, an identity log field; `reason = identityValueNotSupported`), and log fields that hold record ids. A stored filter that this API cannot express is not answered; `notAnswered.trafficFilter` says `storedCriteriaUnreadable`.
+
+## List Alerts {#list-alerts}
+
+Lists the alerts of a project with the result of the last evaluation and the last 12 runs. Nothing is evaluated again and the scheduler is not read.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/alerts
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| name | string | No | Only the alerts whose name contains this text. The match ignores case |
+| triggerType | string | No | Only the alerts of this trigger type. An unknown value answers `400 malformedRequest` with `params.parameter = triggerType` |
+| enabled | boolean | No | `true`: only enabled alerts. `false`: only disabled ones |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The order is fixed: alerts with problems first (violation, error, a no data that notifies, suppressed, no result, normal, disabled), then by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "node-cpu-high",
+      "description": "Kubernetes node CPU above 80 percent",
+      "triggerType": "CPU_PERCENTAGE_K8S_NODE",
+      "category": "INFRASTRUCTURE",
+      "threshold": 80,
+      "enabled": true,
+      "ifNoData": "KEEP_LAST_STATE",
+      "executeForEachViolation": false,
+      "actionList": [
+        { "type": "MAIL_SEND", "name": "ops-mail" }
+      ],
+      "checkCron": "0 */5 * ? * *",
+      "checkTimeZone": "Europe/Istanbul",
+      "lastEvaluationValue": 42.5,
+      "lastEvaluationResult": "THRESHOLD_NOT_EXCEEDED",
+      "lastBreachedCount": 0,
+      "lastWorstObjectName": "worker-node-2",
+      "runInfo": {
+        "lastResult": "THRESHOLD_NOT_EXCEEDED",
+        "lastRunAt": "2027-01-12T09:55:00Z",
+        "lastResultSince": "2027-01-11T14:20:00Z",
+        "sinceLowerBound": false,
+        "nextRunAt": "2027-01-12T10:00:00Z",
+        "recentRuns": [
+          { "at": "2027-01-12T09:50:00Z", "result": "THRESHOLD_NOT_EXCEEDED", "warmingUp": false },
+          { "at": "2027-01-12T09:55:00Z", "result": "THRESHOLD_NOT_EXCEEDED", "warmingUp": false }
+        ],
+        "executions24h": 288,
+        "violations24h": 0,
+        "errors24h": 0
+      }
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+Each item is an [Alert Object](#alert-object).
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Unknown `triggerType`, `size` above `200`, negative `page` |
+| 404 | resourceNotFound | Unknown project, or no permission |
+| 503 | temporarilyUnavailable | The alert store could not be read (`reason = alertStoreUnavailable`) |
+
+## Get Alert {#get-alert}
+
+Reads one alert by name: the fields of the list row, the traffic filter of an AI Elasticsearch trigger as traffic log search conditions, and the stored check interval (`checkCron`, `checkTimeZone`).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/alerts/{alertName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the Administration menu |
+| alertName | string | Yes | Exact name of the alert |
+
+### Response (200 OK)
+
+The body is the [Alert Object](#alert-object). It has no `status` member. A reference that the scope cannot name is not answered and is listed in `notAnswered`.
+
+```json
+{
+  "name": "daily-ai-cost",
+  "description": "Daily AI cost of the Payments project",
+  "triggerType": "AI_COST_DAILY_THRESHOLD",
+  "category": "AI",
+  "threshold": 500,
+  "enabled": true,
+  "connectionName": "es-main",
+  "scope": "project",
+  "scopeTarget": "Payments",
+  "ifNoData": "KEEP_LAST_STATE",
+  "executeForEachViolation": false,
+  "maintenanceWindow": {
+    "start": "01:00",
+    "end": "02:00",
+    "zoneId": "Europe/Istanbul"
+  },
+  "actionList": [],
+  "checkCron": "0 0 * ? * *",
+  "checkTimeZone": "Europe/Istanbul"
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two alerts of the scope have this name (`reason = ambiguousName`, `params.parameter = alertName`) |
+| 404 | resourceNotFound | Unknown project, no permission, or no alert of this name in the project (`params.alert`). An alert of another project answers the same way |
+| 503 | temporarilyUnavailable | The alert store could not be read |
+
+## Create Alert {#create-alert}
+
+Adds an alert to the project (**Monitoring > Alerts > New**). The check job is scheduled with `checkCron`. Nothing is evaluated and no notification is sent.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/monitoring/alerts
+```
+
+### Request Body
+
+The body is an [Alert Object](#alert-object). `name`, `triggerType` and `checkCron` are required.
+
+```json
+{
+  "name": "daily-ai-cost",
+  "description": "Daily AI cost of the Payments project",
+  "triggerType": "AI_COST_DAILY_THRESHOLD",
+  "threshold": 500,
+  "connectionName": "es-main",
+  "scope": "project",
+  "scopeTarget": "Payments",
+  "ifNoData": "KEEP_LAST_STATE",
+  "checkCron": "0 0 * ? * *"
+}
+```
+
+### How the body is read {#write-body}
+
+- **The server owns the project.** The alert is stored in the project of the path. A `projectId`, `connectionId`, `environmentId`, `scopeRef`, `recipientList` or `jobRecord` field answers `400 unknownField`: there is no identifier field.
+- **References are names.** `connectionName`, `environmentName`, `scopeTarget` and the API Proxy names of `trafficFilter` are resolved where [Get Alert](#get-alert) names them. `scopeTarget` is resolved in its `scope`: `project` is a project name, `app` is an API Proxy of the project, `credential_organization` is an organization code of the project or the Administration menu, and `credential` is a consumer key of the project. Under `admin`, the records of every project are accepted. A name the scope cannot use, also one of another project, answers `404`. Two records of one name answer `400 ambiguousName`.
+- **Left-out fields** take the value of the screen's New form: `threshold` `1` (`0` for `GATEWAY_DEADLOCK_COUNT`), `executeForEachViolation` `false`, `ifNoData` `KEEP_LAST_STATE`, and no description, scope, bucket period or maintenance window.
+- **`actionList` is read-only.** A create stores no action. A non-empty `actionList` answers `400 readOnly`.
+- **The screen's own rules apply**, with their keys: for example `aiTokenUsageProjectScopeRemoved` and `trafficfilterinvalid`.
+- **Nothing is made up for the schedule.** The scheduler is read before anything is written: an unreadable scheduler answers `503` and nothing is stored.
+
+### Response (201 Created)
+
+The `Location` header holds the address of the alert. The body wraps the alert as [Get Alert](#get-alert) answers it, in `result`:
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "name": "daily-ai-cost",
+    "triggerType": "AI_COST_DAILY_THRESHOLD",
+    "category": "AI",
+    "threshold": 500,
+    "enabled": true,
+    "connectionName": "es-main",
+    "scope": "project",
+    "scopeTarget": "Payments",
+      "ifNoData": "KEEP_LAST_STATE",
+    "executeForEachViolation": false,
+    "actionList": [],
+    "checkCron": "0 0 * ? * *",
+    "checkTimeZone": "Europe/Istanbul"
+  }
+}
+```
+
+If the scheduler does not hold the check job after the write, `result.scheduleMissing` is `true` and `runInfo.nextRunAt` is absent. If the store cannot be read after the write, the mutation is answered without its result.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Update Alert {#update-alert}
+
+Changes an alert: send it as [Get Alert](#get-alert) answers it, changed. The body replaces every field a write sets; a field that is left out takes the value of a new alert.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}
+```
+
+### Request Body
+
+The body is an [Alert Object](#alert-object). The rules of [Create Alert](#write-body) apply, with these differences:
+
+- `threshold` is required (`400 required`), so that a left-out field never lowers it.
+- `enabled` is kept. A body whose `enabled` differs from the stored value answers `400 readOnly`: use [Update Status](#update-status).
+- `actionList` is kept. A body whose `actionList` differs from the stored one answers `400 readOnly`.
+- A different `name` renames the alert, as on the screen.
+- A stored reference that the scope cannot name (`notAnswered.unresolvedReference`) is kept when the body leaves its field out. A stored traffic filter that cannot be expressed (`notAnswered.storedCriteriaUnreadable`) is kept when the body leaves `trafficFilter` out. An empty list `[]` clears the filter, and a given list replaces it.
+- A stored installation-wide trigger of a project alert can be kept, not chosen.
+- The check job is scheduled again with `checkCron`. A stored action may notify at the next evaluation, as after a save on the screen. Nothing is evaluated now.
+
+Use [Preview Change](#preview-change) first to see what the update changes.
+
+### Response (200 OK)
+
+The same wrapped body as [Create Alert](#create-alert), without the `Location` header.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Preview Change {#preview-change}
+
+Shows which fields [Update Alert](#update-alert) would change, without storing anything, scheduling a job or evaluating anything. The body is built by the update's own step, so a body that the update refuses is refused here with the same answer. A `200` does not promise that the update is accepted later.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/monitoring/alerts/{alertName}/change-preview
+```
+
+### Request Body
+
+The same body as [Update Alert](#update-alert).
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "threshold",
+      "label": "threshold",
+      "kind": "CHANGED",
+      "valueType": "NUMBER",
+      "before": "500",
+      "after": "750",
+      "masked": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | Whether the update changes the stored alert. `false`: the update saves the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the fields of the alert |
+| changes[].section | string | Group of the change. Null when the record has no groups |
+| changes[].path | string | The field that changes, as the [Alert Object](#alert-object) names it |
+| changes[].label | string | Readable field name |
+| changes[].kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| changes[].valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| changes[].before | string | The stored value. Null when there is none, when the value is a secret, or when it names a record the caller may not see |
+| changes[].after | string | The value the update stores. Same rules |
+| changes[].masked | boolean | `true` when the value is a secret that changed; no value is returned |
+
+### Errors
+
+The same as [Update Alert](#update-alert): the `400`, `404` and `409` of the build step, and `503`.
+
+## Delete Alert {#delete-alert}
+
+Removes an alert: the alert, all of its history rows and its check job. The history of every other alert stays. (The job of an old alert that is stored without a project stays, as on the screen.)
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/monitoring/alerts/{alertName}
+```
+
+The call has no body.
+
+### Response (204 No Content)
+
+The alert is deleted. The body is empty.
+
+### Errors
+
+`404 resourceNotFound` (unknown project, no permission, or unknown alert), `400 ambiguousName`, and `503 temporarilyUnavailable`.
+
+:::warning
+
+The alert and its history cannot be restored.
+
+:::
+
+## Update Status {#update-status}
+
+Turns an alert on or off without sending the whole alert, as the Enable and Disable of the list do. Only the enabled flag changes.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}/status
+```
+
+### Request Body
+
+```json
+{
+  "enabled": false
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| enabled | boolean | Yes | `true` enables the alert, `false` disables it. A missing body or field answers `400 malformedRequest` with `params.reason = required` |
+
+- A job that the scheduler holds keeps its own interval. The interval of the held job is written to `checkCron`.
+- An alert that the scheduler holds no job for is enabled with a job on its stored `checkCron`. When `checkCron` is empty or not a cron, the call answers `409 lifecycleConflict` with `params.reason = noSchedule`: give the alert a `checkCron` with [Update Alert](#update-alert), then enable it. No interval is made up for it.
+- Disabling sets up no job.
+- Enabling an AI token usage percentage alarm of the `project` scope answers `400` with the key `aiTokenUsageProjectScopeRemoved`, as on the screen.
+
+### Response (200 OK)
+
+The alert as [Get Alert](#get-alert) answers it, wrapped as in [Create Alert](#create-alert). Nothing is evaluated now.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Set Maintenance Window {#set-maintenance-window}
+
+Sets or clears the daily maintenance window of an alert, as the Maintenance window of the detail header does. The alert is still evaluated; its notifications are suppressed inside the window.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/alerts/{alertName}/maintenance-window
+```
+
+### Request Body
+
+```json
+{
+  "start": "01:00",
+  "end": "02:30",
+  "zoneId": "Europe/Istanbul"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| start | string | No | Start of the window as `HH:mm` |
+| end | string | No | End of the window as `HH:mm` |
+| zoneId | string | No | Time zone of the bounds. Absent: the Manager's time zone |
+
+An empty body, or a window without `start` and `end`, clears the window. A time that is not `HH:mm`, or an unknown zone, answers `400 malformedRequest` with `params.reason = invalidValue` and `params.parameter` naming the field (`start`, `end` or `zoneId`).
+
+Only the window changes. A job that the scheduler holds keeps its interval, and an alert it holds no job for gets none.
+
+### Response (200 OK)
+
+The alert as [Get Alert](#get-alert) answers it, wrapped as in [Create Alert](#create-alert).
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## List History {#list-history}
+
+Lists how an alert evaluated over time, as the History tab of the alert shows it.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/alerts/{alertName}/history
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the range. See [Time range](/api-reference/monitoring#time-range). Default: 24 hours before `to` |
+| to | string | No | End of the range. Default: now |
+| results | string | No | Only the rows of these results: `THRESHOLD_EXCEEDED`, `THRESHOLD_NOT_EXCEEDED`, `AN_ERROR_OCCURRED`, `NO_DATA`, `SUPPRESSED`. Comma separated or repeated. An unknown value answers `400 malformedRequest` with `params.parameter = results` |
+| changesOnly | boolean | No | `true`: only the rows that change the notification series (state changes) |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+| sort | string | No | `operationDate,desc` (default) or `operationDate,asc` |
+
+With `results` or `changesOnly`, the view is derived from the newest 50000 rows of the range. `scanLimited` is then `true` when older rows are not in it. See [Scan limit](/api-reference/monitoring#scan-limit).
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "operationDate": "2027-01-12T09:55:00Z",
+      "result": "THRESHOLD_EXCEEDED",
+      "value": 91.2,
+      "breachedCount": 1,
+      "worstObjectName": "worker-node-2",
+      "event": "VIOLATION",
+      "summaryMessage": "Threshold exceeded",
+      "detailMessage": "worker-node-2: 91.2"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["operationDate,desc"],
+  "scanLimited": false
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| operationDate | string | When the alert was evaluated (UTC) |
+| result | string | `THRESHOLD_EXCEEDED`, `THRESHOLD_NOT_EXCEEDED`, `AN_ERROR_OCCURRED`, `NO_DATA` or `SUPPRESSED` |
+| value | number | Observed value of the worst object, or the single aggregate |
+| breachedCount | integer | Objects in breach at this evaluation |
+| worstObjectName | string | Worst object of this evaluation |
+| firedThreshold | integer | The threshold an AI alarm fired at |
+| period | string | Month (`yyyy-MM`, UTC) of the notification guard of an AI alarm |
+| event | string | The derived event: `VIOLATION`, `RECOVERY`, `ERROR`, `NO_DATA`, `RECOVERY_IN_MAINTENANCE`, `SUPPRESSED_START` or `SUPPRESSED_END`. Absent when the row changes nothing |
+| summaryMessage, detailMessage | string | The messages of the evaluation, with stack frames and identifiers removed |
+| notAnswered | object | On the page, not on a row. On a project path, the fields of a trigger that reads the whole installation: `value`, `breachedCount`, `worstObjectName`, `summaryMessage`, `detailMessage`, each with the reason `installationData` |
+| scanLimited, scanLimit | | See [Scan limit](/api-reference/monitoring#scan-limit) |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Bad range (`invalidRange`, `rangeTooWide`), unknown `results` value, `size` above `200`, `ambiguousName` |
+| 400 | unsupportedSortField | `sort` names another field |
+| 404 | resourceNotFound | Unknown project, no permission (the history needs a system role with the **Alert** page), or unknown alert |
+| 503 | temporarilyUnavailable | The alert store could not be read |
+
+## Delete History {#delete-history}
+
+Removes every history row of one alert, as the delete all of the History tab does. The alert, its schedule and the history of every other alert stay. One row cannot be deleted through this API.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/monitoring/alerts/{alertName}/history
+```
+
+The call has no body.
+
+### Response (204 No Content)
+
+The history is deleted. The body is empty.
+
+### Errors
+
+`404 resourceNotFound` (unknown project, a caller who does not hold the System Administrator role, or unknown alert), `400 ambiguousName`, and `503 temporarilyUnavailable`.
+
+## Write errors {#write-errors}
+
+The write calls (Create, Update, Preview Change, Update Status, Set Maintenance Window) refuse a request with these answers. Errors follow the [Common Contract](/api-reference/apiops-common-contract#error-response).
+
+### 400 Bad Request
+
+`errorKey` is `malformedRequest`, and `params.parameter` names the field. `params.reason` tells why:
+
+| reason | When |
+|--------|------|
+| required | `body`, `name`, `triggerType`, `checkCron` or, on an update, `threshold` is missing. Also `scope` when `scopeTarget` is given without it, and `enabled` on a status call |
+| invalidName | The name holds a character that a URL path cannot carry. `params.character` carries it |
+| readOnly | `actionList` differs from the stored one, or an update sends an `enabled` that differs from the stored one |
+| installationTriggerAdminOnly | A trigger that reads the whole installation was chosen on a project path. `params.value` carries the trigger type |
+| notForTriggerType | `trafficFilter` was sent for a trigger that has no traffic filter. `params.triggerType` carries the trigger type |
+| invalidCron | `checkCron` is not a valid cron expression. `params.value` carries it |
+| unknownValue | `scope` is not one of the allowed values. `params.allowedValues` lists them |
+| invalidValue | A maintenance window time or zone is not valid. `params.parameter` is `start`, `end` or `zoneId` on [Set Maintenance Window](#set-maintenance-window), and prefixed with `maintenanceWindow.` in a create, replace or preview body |
+| identityValueNotSupported | A traffic filter condition is on a caller identity |
+| contentCriterionNotSupported | A traffic filter condition is a content condition (`KEYWORD`). `params.parameter` is `criteria` and `params.value` is the criteria type |
+| criteriaTooLarge | The traffic filter holds more than 100 conditions or more than 8 levels, or a text value, name or list is over its limit. `params.parameter` is `criteria` |
+| nullElement | A list holds a null element |
+| ambiguousName | Two records of one name |
+
+Other `400` answers carry the key of a rule of the screen, for example `aiTokenUsageProjectScopeRemoved` or `trafficfilterinvalid`. An unknown field answers `400 unknownField`.
+
+### 404 Not Found
+
+`resourceNotFound`. For an unknown project or alert, and for a caller without the permission, the answer is as described in [Access is refused with 404](/api-reference/monitoring#permission-denials). A reference name that the scope cannot resolve answers `404` with `params.reason` (`connectionNotFound`, `projectNotFound`, `apiProxyNotFound`, `organizationNotFound` or `consumerNotFound`), `params.name`, `params.project` and `params.alert`. An environment name that cannot be found answers `404` with `params.environment` carrying the name and no `reason`.
+
+### 409 Conflict
+
+| errorKey | When |
+|----------|------|
+| duplicateName | Another alert of the scope holds the name, compared ignoring case |
+| lifecycleConflict | `params.reason = noSchedule`: the alert cannot be enabled because the scheduler holds no job for it and it has no usable `checkCron` |
+
+### 503 Service Unavailable
+
+`temporarilyUnavailable` with `params.reason = alertStoreUnavailable`: the alert store or the scheduler could not be read. Nothing is written.
+
+## cURL Example
+
+```bash
+curl -X PUT \
+  "https://demo.apinizer.com/apiops/projects/admin/monitoring/alerts/node-cpu-high/status" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+```
+
+## Related Documentation
+
+- [Monitoring API](/api-reference/monitoring) - Rules shared by the monitoring endpoints
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys
+- [Active Alerts](/api-reference/monitoring/active-alerts) - Alerts whose last result is a problem

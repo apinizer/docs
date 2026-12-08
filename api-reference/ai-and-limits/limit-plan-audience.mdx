@@ -1,0 +1,385 @@
+---
+title: "Limit Plan Audience and Tools"
+description: "Reads who a limit plan applies to, compares a plan with the plans some identities hold, saves the condition settings of a plan, checks whether the targets of a limit authenticate their callers, copies a plan, and shows what the delete of a plan takes with it."
+---
+
+## Overview
+
+These calls complete the [Limit Plans Management API](/api-reference/limit-plans-management-api). Most of them are the helpers of the **Target Audience** card and of the plan editor of the **Limit Plans** console.
+
+| Call | Path |
+|------|------|
+| [Get Plan Audience](#get-plan-audience) | `GET /apiops/projects/{projectName}/limit-plans/{planKey}/audience` |
+| [Search Audience Overlaps](#search-audience-overlaps) | `POST /apiops/projects/{projectName}/limit-plans/{planKey}/audience-overlaps/search` |
+| [Update List Behavior](#update-list-behavior) | `PATCH /apiops/projects/{projectName}/limit-plans/{planKey}/audience/list-behavior` |
+| [Search Target Authentication](#search-target-authentication) | `POST /apiops/projects/{projectName}/limit-plans/target-authentication/search` |
+| [Duplicate a Plan](#duplicate-plan) | `POST /apiops/projects/{projectName}/limit-plans/{planKey}/actions/duplicate` |
+| [Get Delete Impact](#get-delete-impact) | `GET /apiops/projects/{projectName}/limit-plans/{planKey}/delete-impact` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Permission |
+|-------|------------|
+| Get Plan Audience, Search Audience Overlaps, Search Target Authentication | A member of the project with **Identity** or **AI Budgets** at `VIEW`, and the system project manager |
+| Update List Behavior, Duplicate | A member of the project with **Identity** or **AI Budgets** at `MANAGE`, and the system project manager |
+| Get Delete Impact | The system admin, the system project manager, or a member with **Identity** or **AI Budgets** at `MANAGE`. The system admin is admitted also in a project that he is not a member of, as on the Limit Plans console |
+
+A system admin who is not a member of the project gets `404` in a project (Get Delete Impact excepted). The platform scope (`admin` as `projectName`) is for the system admin. A caller who fails the rule gets `404 resourceNotFound` with `params.project`, before the plan, the names and the body are read.
+
+An unknown `planKey`, a plan of another project, and a platform plan named from a project are the same `404 resourceNotFound` (`params.reason = limit.plan.notFound`).
+
+The two audience calls name the identities of one project, so the platform scope is `400 malformedRequest` with `params.reason = platformScopeNotSupported` for the system admin. They answer `503 temporarilyUnavailable` (`params.reason = limitStoreUnavailable`) when the limit store cannot be read, never an empty answer.
+
+## Get Plan Audience {#get-plan-audience}
+
+Reads who a plan applies to, as the **Target Audience** card shows it.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-plans/{planKey}/audience
+```
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| mode | string | `NONE`, `SUBJECTS`, `CONDITION` or `SUBJECTS_AND_CONDITION` |
+| editable | boolean | `false` when the audience cannot be edited (a plan that a portal subscription plan owns) |
+| subjects | array | The identities the plan names. See below |
+| condition | object | The audience condition. Its variables are named by `conditionVariableName` and `additionalClauses[].variableName`, never by ID. It has the fields of the [audience rule](/api-reference/limit-assignments#audience-rule) |
+| conditionVariableName | string | The name of the variable of the condition |
+| conditionBindingKey | string | The assignment of the condition |
+| conditionStatus | string | Status of that assignment |
+| conditionListBehavior | object | The settings of a condition that the plan took over from a legacy rate limit control list. It has the form of [Update List Behavior](#update-list-behavior) |
+
+Each item of `subjects`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| bindingKey | string | The assignment that gives the identity the plan |
+| subjectType | string | The kind of identity |
+| subjectKey | string | A consumer's username, an application's name, an organization's code, an API client's `apiClientKey`. Never the client ID of an API client, which for a virtual key is its bearer key. Absent when the identity no longer exists or has no key |
+| subjectName | string | Display name |
+| organizationName | string | Name of the organization of the identity |
+| status | string | Status of the assignment |
+| since | string | Since when the identity holds the plan |
+| subjectMissing | boolean | `true` when the identity no longer exists |
+| ownerType, ownerName | string | For an API client, its owner: `CONSUMER` or `APPLICATION`, and the owner's name |
+| clientKind | string | For an API client, `OAUTH_CLIENT` or `VIRTUAL_KEY` |
+| assignmentMode, inheritTo | string | How the identity counts the plan |
+
+```json
+{
+  "mode": "SUBJECTS",
+  "editable": true,
+  "subjects": [
+    {
+      "bindingKey": "lpb_9f2a1c",
+      "subjectType": "CONSUMER",
+      "subjectKey": "partner-a",
+      "subjectName": "Partner A",
+      "status": "ACTIVE",
+      "since": "2027-01-05T08:00:00Z",
+      "subjectMissing": false,
+      "assignmentMode": "SELF"
+    }
+  ]
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The platform scope (`params.reason = platformScopeNotSupported`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or an unknown plan |
+| 503 | temporarilyUnavailable | `params.reason = limitStoreUnavailable` |
+
+## Search Audience Overlaps {#search-audience-overlaps}
+
+Call it before you add identities to the audience of a plan. It lists every overlap between the plan and another plan (or custom limit) that one of the identities holds. Nothing is written.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/limit-plans/{planKey}/audience-overlaps/search
+```
+
+### Request Body
+
+```json
+{
+  "subjects": [
+    { "subjectType": "CONSUMER", "subjectKey": "partner-a" },
+    { "subjectType": "API_CLIENT", "subjectKey": "acme-nightly-batch-4f9a2c8d" }
+  ]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| subjects | array | Yes | The identities to compare the plan with. At most 200 |
+| subjects[].subjectType | string | Yes | `CONSUMER`, `API_CLIENT`, `APPLICATION` or `ORGANIZATION` |
+| subjects[].subjectKey | string | Yes | A consumer by its username, an application by its name, an organization by its code, an API client by its `apiClientKey` (or the client ID of an OAuth client). For `API_CLIENT` never send the bearer key |
+
+### Response (200 OK)
+
+A plain JSON array. It is empty when nothing overlaps. Each item has the fields of [List Plan Overlaps](/api-reference/ai-and-limits/limit-assignment-views#list-plan-overlaps) and, because the call compares one plan with many identities:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| subjectType | string | Whose held assignment it is |
+| subjectKey | string | The holder by key |
+| subjectName | string | Display name of the holder |
+
+```json
+[
+  {
+    "planKey": "premium-500rps",
+    "bindingKey": "lpb_9f2a1c",
+    "status": "ACTIVE",
+    "mode": "PLAN",
+    "assignmentMode": "SELF",
+    "heldPlanKey": "standard-100rps",
+    "heldPlanName": "Standard 100 rps",
+    "conditional": false,
+    "targets": [ { "type": "API_PROXY", "apiProxyName": "payments-api" } ],
+    "subjectType": "CONSUMER",
+    "subjectKey": "partner-a",
+    "subjectName": "Partner A"
+  }
+]
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.reason = bodyRequired`). More than 200 subjects (`params.reason = tooManyValues`, `params.maxValues = 200`). A null entry, or a missing type or key (`params.field` names it). A `subjectType` that is not allowed (`params.reason = notAllowed`). The platform scope |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, an unknown plan, or a key that names nothing in the project (`params.subject` is the first such value sent) |
+| 503 | temporarilyUnavailable | `params.reason = limitStoreUnavailable` |
+
+## Update List Behavior {#update-list-behavior}
+
+Changes how the condition that a plan took over from a legacy rate limit control list runs: the slot (`executionOrder`), the request condition and the error messages, as the **Target Audience** card saves them. The identities and the other rows of the plan are not changed. The change is applied at once: the condition is pushed again when the plan is active. There is no version check: the last save wins.
+
+### Endpoint
+
+```
+PATCH /apiops/projects/{projectName}/limit-plans/{planKey}/audience/list-behavior
+```
+
+### Request Body
+
+A field left out keeps its stored value.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| executionOrder | string | No | The policy slot: `BEFORE_PROXY_GROUP`, `AFTER_PROXY_GROUP`, `BEFORE_API_PROXY`, `AFTER_API_PROXY`, `BEFORE_API_METHOD` or `AFTER_API_METHOD` |
+| condition | object | No | The request condition, with the shape of the `condition` of a plan's rule body (`conditionRuleList`). A condition without rules means it always applies and clears the stored one |
+| errorMessageList | array | No | The error message customizations, with the shape of the `errorMessageList` of a plan's rule body. An empty list means the default messages and clears the stored ones |
+| sourceListName | string | No | Read-only. The legacy list the condition was migrated from. It is ignored on write |
+
+A variable of a condition is sent and answered without its record ID, project ID and project name, and an error message without its catalog ID.
+
+The body is checked before anything is saved, with the condition check of the plan create and rule-spec bodies and of the assignment bodies:
+
+- The first rule of a condition is the root group (`AND`, `OR` or `NOT`) and holds every rule. Other top-level rules, a value rule with rules under it, and a `NOT` group with more than one rule are `400` (`params.reason = invalidCondition`, `params.parameter` is the path of the rule, for example `condition.conditionRuleList[1]`).
+- A rule without its criteria, or a value rule the gateway cannot evaluate (no variable, no operator, an operator other than `IS_EXISTS`, `IS_NOT_EXISTS`, `IS_EMPTY`, `IS_NOT_EMPTY` and `EXISTS_AND_EMPTY` without a data type, `DATE` without a date format, a second value source `VARIABLE` without a second variable) is `400` with `params.reason = invalidCondition`. The same applies to the condition of an error response rule.
+- A null element in a list at any depth is `400` with `params.reason = nullElement` and `params.parameter` the path of the list.
+
+### Response (200 OK)
+
+The settings as stored, with `executionOrder`, `condition`, `errorMessageList` and `sourceListName`.
+
+```json
+{
+  "executionOrder": "BEFORE_API_METHOD",
+  "condition": { "conditionRuleList": [] },
+  "errorMessageList": [],
+  "sourceListName": "legacy-partner-list"
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.reason = bodyRequired`). The plan has no such condition (`params.reason = limit.plan.audienceNoListRule`). The plan is owned by a portal subscription plan (`limit.plan.audienceNotEditable`). A condition that reads the authenticated identity with a slot before the API method policies (`limit.plan.audienceListRuleAuthPosition`). A condition that fails the checks above (`invalidCondition`, `nullElement`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or an unknown plan |
+
+## Search Target Authentication {#search-target-authentication}
+
+Call it before you give a plan a condition that identifies callers by authentication. A request without an authenticated identity is outside the audience of such a plan, so the editor warns when the target does not authenticate its callers. For each API proxy or endpoint target the answer says whether an active authentication policy without a condition runs on every request of it. It reads the saved configuration, not what a gateway runs now.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/limit-plans/target-authentication/search
+```
+
+### Request Body
+
+```json
+{
+  "targets": [
+    { "type": "API_PROXY", "apiProxyName": "payments-api" },
+    { "type": "API_ENDPOINT", "apiProxyName": "payments-api", "endpointHttpMethod": "POST", "endpointPath": "/payments" }
+  ]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| targets | array | Yes | The targets, in the target form of the plan body (see [Targets of a limit](/api-reference/limit-plans-management-api#targets-of-a-limit--target)), by name. At most 200 |
+
+Names resolve in the path project. In the platform scope each API target names its `projectName`. Only `API_PROXY`, `API_PROXY_ENV`, `API_ENDPOINT` and `API_ENDPOINT_ENV` targets are answered. Other types are left out of the answer and their names are not read. Targets of the same type on the same API proxy or endpoint are answered by one row, named as the first of them names it: the answer does not depend on the environment.
+
+### Response (200 OK)
+
+A plain JSON array.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| target | object | The target as the request named it |
+| authenticated | boolean | `true` when an active authentication policy without a condition runs on every request of the target. For an endpoint, the policies of the API proxy and the endpoint's own are read |
+| reason | string | Why not, when `authenticated` is `false`: `NO_AUTH_POLICY`, `INACTIVE` (only inactive authentication policies) or `CONDITIONAL` (the authentication policy runs only when its condition holds) |
+
+```json
+[
+  { "target": { "type": "API_PROXY", "apiProxyName": "payments-api" }, "authenticated": true },
+  {
+    "target": { "type": "API_ENDPOINT", "apiProxyName": "payments-api", "endpointHttpMethod": "POST", "endpointPath": "/payments" },
+    "authenticated": false,
+    "reason": "CONDITIONAL"
+  }
+]
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.reason = bodyRequired`). A null entry (`nullElement`). More than 200 targets (`params.reason = tooManyValues`, `params.maxValues = 200`, `params.remedy = sendInSeveralRequests`). An unknown name (`params.reason = limit.plan.targetNotFound`, `params.field` names the entry; the same answer for a name that exists only in another project) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, or a caller without the permission |
+
+## Duplicate a Plan {#duplicate-plan}
+
+Starts a new plan from an existing one. The copy gets the family and the rule body of the source and, unless the body gives one, its description, under the new name and in the scope of the source. The copy is active and has a new plan key. Its audience is empty: no identity holds it until it is assigned. The labels and the Turkish name of the source are not copied. The source is not changed.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/limit-plans/{planKey}/actions/duplicate
+```
+
+### Request Headers
+
+| Header | Value | Required |
+|--------|-------|----------|
+| Authorization | Bearer \{token\} | Yes |
+| Content-Type | application/json | Yes |
+| Idempotency-Key | A unique value per copy | Yes |
+
+The key works as on plan creation. See [Idempotency](/api-reference/limit-plans-management-api#idempotency).
+
+### Request Body
+
+```json
+{
+  "name": "Standard 100 rps (copy)",
+  "description": "Copy for the partner pilot"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| name | string | Yes | Name of the copy. A blank name is `400` (`params.reason = limit.plan.nameRequired`) |
+| description | string | No | Description of the copy. Left out: the description of the source |
+
+### Response (201 Created)
+
+The `Location` header holds the address of the copy. The body is the plan, as [Get Plan](/api-reference/limit-plans-management-api#plan--200201) answers it, with the `ruleSpec`.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.reason = bodyRequired`), or the name is blank (`limit.plan.nameRequired`). A missing `Idempotency-Key` is `400 idempotencyKeyRequired` |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or an unknown plan |
+| 409 | lifecycleConflict | A plan of the same family with the same name exists in the scope (`params.reason = limit.plan.nameAlreadyExists`) |
+| 409 | idempotencyKeyReused | The same key was sent with another body or another source |
+| 409 | idempotencyReplayExpired | The call with this key already finished. `params.resource` names the copy |
+| 409 | idempotencyInProgress | The first call with this key is still running |
+
+## Get Delete Impact {#get-delete-impact}
+
+Shows what the delete of a plan takes with it, as the confirm dialog of the **Limit Plans** console does. It writes nothing.
+
+:::note
+
+The [Delete](/api-reference/limit-plans-management-api#delete-an-unused-plan) call of the Management API refuses a plan that a live or draft assignment or a default still names (`409 lifecycleConflict`). The Manager screen's delete ends those assignments and removes the plan from the defaults first. Ended assignments are not counted here and do not keep the plan.
+
+:::
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-plans/{planKey}/delete-impact
+```
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| active | boolean | `true` when the limits of the plan apply on the gateways: the delete deactivates it first |
+| activeAssignments | integer | Live assignments naming the plan. They are ended, or kept without the plan when they name other plans too |
+| draftAssignments | integer | Draft assignments naming the plan. They are deleted, or kept without the plan when they name other plans too |
+| defaults | integer | Defaults that hand the plan to new identities |
+| activeAssignmentNames | array | Names of the live assignments the caller may see, as `subject (assignment key)`. At most 5. The count above is the total |
+| draftAssignmentNames | array | Names of the draft assignments the caller may see. At most 5 |
+| defaultNames | array | Names of the defaults the caller may see, as `owner (default key)`. At most 5 |
+
+```json
+{
+  "active": true,
+  "activeAssignments": 2,
+  "draftAssignments": 0,
+  "defaults": 1,
+  "activeAssignmentNames": ["Partner A (lpb_9f2a1c)", "Acme Corp (lpb_4d5e6f)"],
+  "draftAssignmentNames": [],
+  "defaultNames": ["partner-a (dl_4f8a2c)"]
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or an unknown plan |
+
+## Related Documentation
+
+- [Limit Plans Management API](/api-reference/limit-plans-management-api)
+- [Limit Assignment Views and Targets](/api-reference/ai-and-limits/limit-assignment-views)
+- [Limit Defaults](/api-reference/ai-and-limits/limit-defaults)
+- [Common Contract](/api-reference/apiops-common-contract)

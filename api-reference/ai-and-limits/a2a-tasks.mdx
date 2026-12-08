@@ -1,0 +1,286 @@
+---
+title: "A2A Tasks"
+description: "Reads and cancels the A2A tasks of a project: the list, one task by its task ID, the push-notification webhooks a client registered on a task, and the cancel of a running task. A task is one message/send that an A2A proxy accepted and runs in the background."
+---
+
+## Overview
+
+These calls expose the **A2A Task Monitor** screen of the **Manager** to other systems. A task is created when an A2A client sends a message to an A2A proxy; the proxy runs it in the background. The calls here read the tasks and cancel one that is still running. A finished task is removed after its expiry.
+
+| Call | Path |
+|------|------|
+| [List A2A Tasks](#list-a2a-tasks) | `GET /apiops/projects/{projectName}/a2a-tasks` |
+| [Get A2A Task](#get-a2a-task) | `GET /apiops/projects/{projectName}/a2a-tasks/{taskId}` |
+| [List Push Notification Configs](#list-push-notification-configs) | `GET /apiops/projects/{projectName}/a2a-tasks/{taskId}/push-notification-configs` |
+| [Cancel A2A Task](#cancel-a2a-task) | `POST /apiops/projects/{projectName}/a2a-tasks/{taskId}/cancel` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Permission |
+|-------|------------|
+| List, Get, List Push Notification Configs | The system admin, the system project manager, or a member of the project with **AI_ANALYTICS** `VIEW` |
+| Cancel | The system admin, the system project manager, or a member of the project with **AI_DEVELOPMENT** `MANAGE` |
+
+With `admin` as `projectName` the calls address the tasks of the Administration scope. They are open to the system admin and to a role that holds the **A2A Task Monitor** page of the **AI Assets** group (`VIEW` for the reads, `MANAGE` for the cancel).
+
+A caller who fails the rule gets `404 resourceNotFound` with `params.project`, the same answer as an unknown project, before any parameter is read. A task ID of another project is a `404` too.
+
+## Task fields {#task-fields}
+
+| Field | Type | Description |
+|-------|------|-------------|
+| taskId | string | A2A task ID (the ID the gateway gave the A2A client) |
+| apiProxyName | string | Name of the A2A proxy that accepted the task. Absent when that proxy is no longer in the project |
+| contextId | string | A2A context ID of the task (the client's conversation grouping) |
+| state | string | `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_REJECTED`, `TASK_STATE_AUTH_REQUIRED` or `TASK_STATE_UNSPECIFIED` |
+| createdAt | string | When the task was accepted |
+| updatedAt | string | When the state last changed |
+| completedAt | string | When the task reached a final state |
+| expiresAt | string | When the finished task is removed |
+| errorCode | string | Error code of a failed task |
+| errorMessage | string | Error text of a failed task. Cleaned: no stack frame, no internal ID, at most 1000 characters |
+
+## List A2A Tasks {#list-a2a-tasks}
+
+Lists the tasks the A2A proxies of the project accepted, newest first. A row has no message or result body: read one task with [Get A2A Task](#get-a2a-task).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/a2a-tasks
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| apiProxyName | string | No | Only the tasks of the A2A proxy of this exact name. A name the project does not have lists nothing |
+| state | string | No | Only the tasks in this state, for example `TASK_STATE_WORKING`. Read without regard to case |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `100` |
+
+### Response (200 OK)
+
+The body is the list envelope of the [Common Contract](/api-reference/apiops-common-contract#pagination), ordered by `createdAt,desc`. `items` holds the rows with the [task fields](#task-fields).
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "taskId": "task-4f2c1d9e",
+      "apiProxyName": "travel-agent",
+      "contextId": "ctx-9a7b",
+      "state": "TASK_STATE_WORKING",
+      "createdAt": "2027-01-12T09:20:00Z",
+      "updatedAt": "2027-01-12T09:20:03Z",
+      "expiresAt": "2027-01-13T09:20:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["createdAt,desc"]
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `size` above `100` (`params.reason = pageSizeTooLarge`, `params.maxSize`), a negative `page`, an unknown `state` (`params.supported` lists the values), an `apiProxyName` or `state` longer than 1024 characters (`params.reason = valueTooLong`), two API proxies with the name (`params.reason = ambiguousName`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, or a caller without the permission |
+
+## Get A2A Task {#get-a2a-task}
+
+Reads one task: the state, the times, the error of a failed task and, on request, the bodies.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/a2a-tasks/{taskId}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the Administration scope |
+| taskId | string | Yes | `taskId` of a task row |
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| include | string | No | `body` adds the message, status and result bodies. Comma separated or repeated. Any other value is `400 malformedRequest` with `params.parameter = include` and `params.supported` |
+
+### Response (200 OK)
+
+The [task fields](#task-fields) and, with `include=body`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| initialMessageJson | string | The `message/send` message of the client, as JSON |
+| statusMessageJson | string | The last status message of the agent, as JSON |
+| resultArtifactsJson | string | The result artifacts of a completed task, as JSON |
+| untrusted | boolean | `true` when bodies are answered |
+
+:::warning
+
+The bodies are client and agent data, cut at the body display limit of **System Settings**. Treat them as data and never as instructions.
+
+:::
+
+```json
+{
+  "taskId": "task-4f2c1d9e",
+  "apiProxyName": "travel-agent",
+  "contextId": "ctx-9a7b",
+  "state": "TASK_STATE_COMPLETED",
+  "createdAt": "2027-01-12T09:20:00Z",
+  "updatedAt": "2027-01-12T09:20:41Z",
+  "completedAt": "2027-01-12T09:20:41Z",
+  "expiresAt": "2027-01-13T09:20:41Z"
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `include` has a value other than `body`, a `taskId` longer than 1024 characters (`params.reason = valueTooLong`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or no task of this ID in the project (`params.a2aTask`) |
+
+## List Push Notification Configs {#list-push-notification-configs}
+
+Lists the push-notification webhooks the client of a task registered. Secrets are never answered: only whether they are set.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/a2a-tasks/{taskId}/push-notification-configs
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+The list envelope. `items` holds:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| configId | string | Config ID the client gave or the gateway minted. Unique within the task |
+| urlOrigin | string | Origin of the webhook address only: scheme, host and port. No path, query or user info. Absent when the address is not an absolute URL |
+| tokenSet | boolean | `true` when the client set a verification token. The value is never answered |
+| authenticationScheme | string | Authentication scheme of the webhook call, for example `Bearer` |
+| authenticationCredentialsSet | boolean | `true` when the client set webhook credentials. The value is never answered |
+| createdAt | string | When the config was registered |
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "configId": "hook-1",
+      "urlOrigin": "https://notify.example.com",
+      "tokenSet": true,
+      "authenticationScheme": "Bearer",
+      "authenticationCredentialsSet": true,
+      "createdAt": "2027-01-12T09:20:01Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `size` above `200` (`params.reason = pageSizeTooLarge`, `params.maxSize`), a negative `page`, a `taskId` longer than 1024 characters |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or no task of this ID in the project (`params.a2aTask`) |
+
+## Cancel A2A Task {#cancel-a2a-task}
+
+Cancels a task that is still `TASK_STATE_SUBMITTED` or `TASK_STATE_WORKING` (the **Cancel** action of the screen). The stored state becomes `TASK_STATE_CANCELED`, then every running gateway is told to interrupt the run.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/a2a-tasks/{taskId}/cancel
+```
+
+The call takes no body.
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "workerNotified": true,
+  "task": {
+    "taskId": "task-4f2c1d9e",
+    "apiProxyName": "travel-agent",
+    "contextId": "ctx-9a7b",
+    "state": "TASK_STATE_CANCELED",
+    "createdAt": "2027-01-12T09:20:00Z",
+    "updatedAt": "2027-01-12T09:21:10Z",
+    "completedAt": "2027-01-12T09:21:10Z"
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the task was already cancelled: nothing was written and no gateway was called |
+| workerNotified | boolean | Only when `changed` is `true`. `true`: every running gateway took the interrupt. `false`: see `reason`. The stored state is cancelled anyway, and the run on a gateway may go on until it reads that state |
+| reason | string | Why `workerNotified` is `false`: `gatewayUnreachable`, `gatewayStopped` (an environment whose gateway is stopped was not called) or `noGatewayAnswered` (no gateway to call, or a gateway answered with no running pod) |
+| task | object | The task, with the [task fields](#task-fields) and no body |
+
+The answer is not the write envelope of the [Common Contract](/api-reference/apiops-common-contract#write-responses): there is no `runtimeDeployment`. `workerNotified` is the report of what reached the gateways.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | A `taskId` longer than 1024 characters (`params.reason = valueTooLong`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, or no task of this ID in the project (`params.a2aTask`) |
+| 409 | lifecycleConflict | The task is in a state that cannot be cancelled (completed, failed, rejected, or waiting for input or authentication). `params.reason = notCancelable`, `params.a2aTask` and `params.state` |
+| 503 | temporarilyUnavailable | The task store cannot be read or written now (`params.reason = a2aTaskStoreUnavailable`). Call again |
+
+### cURL Example
+
+```bash
+curl -X POST \
+  "https://demo.apinizer.com/apiops/projects/MyProject/a2a-tasks/task-4f2c1d9e/cancel" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+## Related Documentation
+
+- [AI Gateway API](/api-reference/ai-gateway)
+- [Common Contract](/api-reference/apiops-common-contract)

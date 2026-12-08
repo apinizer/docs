@@ -1,0 +1,431 @@
+---
+title: "Portal Apps (Production Side)"
+description: "Calls that a sandbox Apinizer instance sends to the production instance of the portal promotion flow: list the consumer organizations, provision an approved portal app, and read the credentials and the usage report of a promoted app."
+---
+
+## Overview
+
+These calls are the production side of the "promote to production" flow of the developer portal. A **sandbox** Apinizer instance calls them on the **production** instance, with the URL and the API key that the promotion settings of its portal hold. Nothing here is a project-scoped call: the path starts with `/apiops/portal-apps` and the app is found by its `referenceId`, the stable key that both instances share.
+
+| Call | Path |
+|------|------|
+| [List Consumer Organizations](#list-organizations) | `GET /apiops/portal-apps/organizations` |
+| [Provision a Portal App](#provision) | `POST /apiops/portal-apps/provision` |
+| [Get Credentials of a Portal App](#credentials) | `GET /apiops/portal-apps/{referenceId}/credentials` |
+| [Get the Usage Report of a Portal App](#usage-report) | `GET /apiops/portal-apps/{referenceId}/usage-report` |
+
+To read the traffic and the usage of the products of a portal across both instances, see [Portal Peer Reports](/api-reference/portal/portal-peer-reports). To list and promote API products, see [Production API Products](/api-reference/portal-apps/api-products).
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The owner of the token must be a **System Administrator**, a **Promotion Manager** or a **Portal Manager**. A user with a portal end-user role (business, developer) is not enough. A token that is missing, unknown or revoked is `401 invalidToken`. An expired token is `401 tokenExpired`. A valid token of a user without one of those roles is also `401`, with `errorKey` `permissionDenied`.
+
+## Errors
+
+These calls answer failures in the legacy body of the APIops resources. The `errorKey` is stable and `resultMessage` is a plain sentence.
+
+```json
+{
+  "status": "FAILURE",
+  "resultMessage": "Unauthorized API Access! Only a System Administrator, Promotion Manager or Portal Manager token can call this resource.",
+  "errorKey": "permissionDenied",
+  "correlationId": "7f1c9e2a-8f43-4d2e-9a11-6b5d0c3e2f77"
+}
+```
+
+A business failure of a provision call is **not** an error answer: it is `200` with `success` set to `false` in the body. See [Provision a Portal App](#provision).
+
+## List Consumer Organizations {#list-organizations}
+
+Lists every consumer organization of this instance that was not merged into another one, for the organization-mapping picker of the approval screen on the sandbox. The admin picks which production organization the sandbox organization maps to, instead of relying on the automatic match by code or name.
+
+### Endpoint
+
+```
+GET /apiops/portal-apps/organizations
+```
+
+The call has no parameters and no body.
+
+### Response (200 OK)
+
+The answer is a plain JSON array, sorted by `name` without regard to case.
+
+```json
+[
+  {
+    "id": "6650f1c2a4b3d90012345601",
+    "referenceId": "b6f0b1f2-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "name": "Acme Payments",
+    "code": "ACME"
+  },
+  {
+    "id": "6650f1c2a4b3d90012345602",
+    "referenceId": null,
+    "name": "Northwind Retail",
+    "code": "NORTHWIND"
+  }
+]
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | string | Id of the organization on this instance |
+| referenceId | string | The mapping key to a sandbox organization, as it is stored. It is `null` when the organization was never mapped: such an organization can be picked as the counterpart of a sandbox organization. A non-null value means a sandbox organization already adopted it |
+| name | string | Display name of the organization |
+| code | string | Code of the organization |
+
+The `referenceId` is never filled in on the fly. This call does not give an organization a key that it never had.
+
+### Error Responses
+
+| HTTP Code | errorKey | Condition |
+|-----------|----------|-----------|
+| 401 | invalidToken | The token is missing, unknown or revoked, its account is not active, or a Manager session token was sent instead of an API token |
+| 401 | tokenExpired | The API token is expired. Generate a new token |
+| 401 | permissionDenied | The token owner holds none of the three roles |
+| 500 | http.500 | Unexpected server failure |
+
+## Provision a Portal App {#provision}
+
+Provisions an approved production-promotion request on this instance. In one call this instance upserts the organization and the app, registers the app to the requested products and makes sure that the app holds a production identity. The sandbox calls it when an admin approves a request, and moves the app to production on its own side only if the call fully succeeded.
+
+The call is **idempotent**: an admin can retry a partly failed approval.
+
+### Endpoint
+
+```
+POST /apiops/portal-apps/provision
+```
+
+### Request Body
+
+```json
+{
+  "organization": {
+    "referenceId": "b6f0b1f2-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "nameDefault": "Acme Payments",
+    "nameSecondary": "Acme Ödemeler",
+    "code": "ACME",
+    "prodOrganizationId": null,
+    "createNewOrganization": false
+  },
+  "app": {
+    "referenceId": "0d9c7a52-61f4-4f7e-9b57-2f3a1c8e4d10",
+    "sandboxAppId": "6650f1c2a4b3d90012345610",
+    "name": "checkout-web",
+    "description": "Web checkout of Acme"
+  },
+  "registers": [
+    {
+      "prodProductRefId": "5a1e0c64-8d2b-4c57-b3a4-7e9f1d2c3b40",
+      "prodPlanRefId": "c2d3e4f5-0a1b-4c2d-8e3f-4a5b6c7d8e9f",
+      "planName": "Gold",
+      "productName": "Payments API"
+    }
+  ],
+  "contactEmail": "developer@example.com",
+  "prodPortalId": "6650f1c2a4b3d90012345620"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| organization | object | Yes | The consumer organization of the app |
+| organization.referenceId | string | Yes | The key of the organization that both instances share. The organization is upserted by it |
+| organization.nameDefault, organization.nameSecondary | string | No | Names of the organization in the two portal languages |
+| organization.code | string | No | Code of the organization |
+| organization.prodOrganizationId | string | No | Id of the production organization that the approving admin picked as the counterpart. This instance adopts it, and stores the sandbox `referenceId` on it, instead of guessing by code or name. Blank means no explicit choice, and the organization is matched automatically |
+| organization.createNewOrganization | boolean | No | `true` creates a new production organization and skips the matching. It excludes `prodOrganizationId` |
+| app | object | Yes | The application |
+| app.referenceId | string | Yes | The key of the app that both instances share. The same key reads its credentials and its usage later |
+| app.sandboxAppId | string | No | Id of the app on the sandbox. The production copy is created with this id, so the two instances stay aligned. An app that is already provisioned keeps its production id |
+| app.name, app.description | string | No | Name and description of the app |
+| registers | array | No | The products to register the app to, one item for each subscription |
+| registers[].prodProductRefId | string | Yes, for the item to work | `referenceId` of the **production** product |
+| registers[].prodPlanRefId | string | No | `referenceId` of the production plan that the sandbox plan maps to. It is tried first |
+| registers[].planName | string | No | Name of the sandbox plan. When `prodPlanRefId` is not set or does not match, the plan of the production product is found by this name, ignoring case. If no name matches and the product has exactly one `ACTIVE` plan, that plan is used. Otherwise the item fails |
+| registers[].productName | string | No | Display name of the sandbox product, used only in the messages |
+| contactEmail | string | No | Contact of the request. It is informational |
+| prodPortalId | string | No | Id of the target portal on this instance. It is stored on the app that is created. Blank means no portal is stored |
+
+A field that the call does not know is ignored, so that a newer sandbox can add fields.
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "message": "Provisioning completed successfully. An api client was created for the application; rotate its secret from the portal (or issue a secret version from Manager) to obtain a usable one.",
+  "organizationId": "6650f1c2a4b3d90012345601",
+  "organizationSummary": "mapped to existing organization 'Acme Payments'",
+  "appId": "6650f1c2a4b3d90012345610",
+  "credentialCreated": true,
+  "registerResults": [
+    {
+      "prodProductRefId": "5a1e0c64-8d2b-4c57-b3a4-7e9f1d2c3b40",
+      "productName": "Payments API",
+      "success": true,
+      "message": "Registered on plan 'Gold'"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `true` only when the organization, the app and the identity were provisioned and every register item succeeded. The sandbox moves the app to production only then |
+| message | string | A short summary. It says that provisioning completed, or completed with failed register items, or failed and why. When this call created the identity, it adds that the secret of the API client must be rotated from the portal |
+| organizationId | string | Id of the production organization |
+| organizationSummary | string | How the organization was resolved, for example mapped to an existing organization or created. It is `null` on a rerun when the organization is already mapped |
+| appId | string | Id of the production app |
+| credentialCreated | boolean | `true` when this call created the production identity of the app, `false` on a rerun. The identity is an API client with no known secret: the owner of the app rotates the secret from the portal to get one |
+| registerResults | array | One item for each register item, in the order of the request |
+| registerResults[].prodProductRefId | string | The product of the item |
+| registerResults[].productName | string | The display name that the request sent |
+| registerResults[].success | boolean | Whether the app was registered to the product |
+| registerResults[].message | string | The result of the item, for example the plan that was used, `Already provisioned`, or why the item failed (product not found, no plan mapped) |
+
+A register item can pass with a warning in its message: when the plan could only be found by the single-plan rule, the message says that the requested plan differs from the plan that was used.
+
+### Error Responses
+
+| HTTP Code | errorKey | Condition |
+|-----------|----------|-----------|
+| 400 | malformedRequest | `organization.referenceId` or `app.referenceId` is missing or blank |
+| 401 | invalidToken | The token is missing, unknown or revoked, its account is not active, or a Manager session token was sent instead of an API token |
+| 401 | tokenExpired | The API token is expired. Generate a new token |
+| 401 | permissionDenied | The token owner holds none of the three roles |
+| 500 | http.500 | Unexpected server failure |
+
+Every business or provisioning failure (a product that is not found, a plan that cannot be found) is a `200` answer with `success` `false`, never an error status.
+
+### cURL Example
+
+```bash
+curl -X POST "https://prod.example.com/apiops/portal-apps/provision" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "organization": { "referenceId": "b6f0b1f2-3c4d-4e5f-8a9b-0c1d2e3f4a5b", "nameDefault": "Acme Payments", "code": "ACME" },
+    "app": { "referenceId": "0d9c7a52-61f4-4f7e-9b57-2f3a1c8e4d10", "name": "checkout-web" },
+    "registers": [ { "prodProductRefId": "5a1e0c64-8d2b-4c57-b3a4-7e9f1d2c3b40", "planName": "Gold" } ]
+  }'
+```
+
+## Get Credentials of a Portal App {#credentials}
+
+Reads the credentials of the portal app with the given `referenceId`, so that the sandbox portal can show the live production credentials. Nothing is provisioned.
+
+### Endpoint
+
+```
+GET /apiops/portal-apps/{referenceId}/credentials
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| referenceId | string | Yes | The `referenceId` of the app |
+
+Only portal apps are found. An internal application is never read here.
+
+### Response (200 OK)
+
+The answer is a JSON array of the **enabled** credentials of the app. A credential that was turned off is not listed. An app with no enabled credential answers `[]`.
+
+```json
+[
+  {
+    "id": "6650f1c2a4b3d90012345630",
+    "email": "developer@example.com",
+    "fullName": "Checkout Developer",
+    "description": "Production credential",
+    "username": "checkout-web",
+    "password": "REDACTED-EXAMPLE-SECRET",
+    "roleNameList": [],
+    "enabled": true,
+    "ipList": [],
+    "expireDate": "2027-12-31T00:00:00Z",
+    "created": "2027-01-15T09:30:00Z",
+    "appId": "6650f1c2a4b3d90012345610",
+    "appName": "checkout-web",
+    "accountId": "6650f1c2a4b3d90012345640",
+    "metadata": []
+  }
+]
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | string | Id of the credential |
+| email, fullName, description | string | The details of the credential |
+| username | string | The user name |
+| password | string | The **secret of the credential, in clear text**. A value that holds an environment or context variable reference is returned as it is stored |
+| roleNameList | array of string | Role names of the credential. The list is empty here |
+| enabled | boolean | Always `true` in this answer |
+| ipList | array of string | The IP addresses the credential is limited to |
+| expireDate, created | string | Expiry and creation time (ISO-8601) |
+| appId, appName | string | The app of the credential |
+| accountId | string | The account that owns the credential |
+| accountEmail | string | The email of the account. The field is part of the object, and this call does not fill it |
+| metadata | array | The metadata of the credential. A secret metadata value is masked as `***` |
+
+Because the answer carries secrets, every call that returns at least one credential is written to the security audit log as a secret reveal of the app. Treat the response as a secret.
+
+### Error Responses
+
+| HTTP Code | errorKey | Condition |
+|-----------|----------|-----------|
+| 401 | invalidToken | The token is missing, unknown or revoked, its account is not active, or a Manager session token was sent instead of an API token |
+| 401 | tokenExpired | The API token is expired. Generate a new token |
+| 401 | permissionDenied | The token owner holds none of the three roles |
+| 404 | resourceNotFound | No portal app has this `referenceId` |
+| 500 | http.500 | Unexpected server failure |
+
+### cURL Example
+
+```bash
+curl "https://prod.example.com/apiops/portal-apps/0d9c7a52-61f4-4f7e-9b57-2f3a1c8e4d10/credentials" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+## Get the Usage Report of a Portal App {#usage-report}
+
+Reads the production usage report of the portal app with the given `referenceId`: its subscriptions, the quota consumption and the traffic metrics. The shape is the same as the usage report of an organization in the Manager. The report is always read live, with no cache.
+
+### Endpoint
+
+```
+GET /apiops/portal-apps/{referenceId}/usage-report
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| referenceId | string | Yes | The `referenceId` of the app |
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| range | string | No | `today`, `last7d` or `last30d`. A blank or unknown value is passed on, and the report then uses `today` |
+
+### Response (200 OK)
+
+The report is the one described in [Usage Report Object](/api-reference/portal-apps#usage-report-object). An app that has no organization answers an empty report, not an error.
+
+### Error Responses
+
+| HTTP Code | errorKey | Condition |
+|-----------|----------|-----------|
+| 401 | invalidToken | The token is missing, unknown or revoked, its account is not active, or a Manager session token was sent instead of an API token |
+| 401 | tokenExpired | The API token is expired. Generate a new token |
+| 401 | permissionDenied | The token owner holds none of the three roles |
+| 404 | resourceNotFound | No portal app has this `referenceId` |
+| 500 | http.500 | Unexpected server failure |
+
+### cURL Example
+
+```bash
+curl "https://prod.example.com/apiops/portal-apps/0d9c7a52-61f4-4f7e-9b57-2f3a1c8e4d10/usage-report?range=last7d" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+## Usage Report Object {#usage-report-object}
+
+The usage report of this page and of [Portal Peer Reports](/api-reference/portal/portal-peer-reports#usage).
+
+```json
+{
+  "appCount": 1,
+  "subscriptionCount": 1,
+  "totalRequests": 640,
+  "blockedRequests": 5,
+  "errorRequests": 12,
+  "avgQuotaPercent": 42.5,
+  "organizationCount": 0,
+  "partial": false,
+  "unavailableEnvs": [],
+  "quotaAlerts": [],
+  "rows": [
+    {
+      "appId": "6650f1c2a4b3d90012345610",
+      "appName": "checkout-web",
+      "apiProductId": "6650f1c2a4b3d90012345650",
+      "apiProductName": "Payments API",
+      "organizationId": "6650f1c2a4b3d90012345601",
+      "organizationName": "Acme Payments",
+      "planId": "6650f1c2a4b3d90012345660",
+      "planName": "Gold",
+      "planPricingType": "FREE",
+      "pendingApproval": false,
+      "quotaUnlimited": false,
+      "quotaConsumed": 4250,
+      "quotaLimit": 10000,
+      "quotaPercent": 42.5,
+      "quotaRemaining": 5750,
+      "quotaInterval": "DAY",
+      "rateLimit": 100,
+      "rateLimitInterval": "MINUTE",
+      "successCount": 623,
+      "blockedCount": 5,
+      "errorCount": 12,
+      "timeMin": 8,
+      "timeMax": 930,
+      "timeAvg": 74
+    }
+  ],
+  "topQuota": [
+    { "organizationName": "Acme Payments", "appName": "checkout-web", "apiProductName": "Payments API", "usagePercent": 42.5 }
+  ],
+  "productDistribution": [
+    { "apiProductName": "Payments API", "totalRequests": 640 }
+  ],
+  "organizationDistribution": [
+    { "organizationName": "Acme Payments", "totalRequests": 640 }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| appCount | number | Number of apps in the report |
+| subscriptionCount | number | Number of subscription rows |
+| totalRequests, blockedRequests, errorRequests | number | Request totals of the range |
+| avgQuotaPercent | number | Average quota use of the subscriptions that have a quota. `null` when none has a quota |
+| organizationCount | number | Number of distinct organizations. It is `0` in the report of one app |
+| partial | boolean | `true` when a source could not be reached |
+| unavailableEnvs | array of string | The sources that could not be reached |
+| quotaAlerts | array | Subscriptions above the alert threshold of their quota. Each item has `organizationName`, `appName`, `apiProductName`, `planName`, `usagePercent` and `remaining` |
+| rows | array | One row for each subscription (app, product and plan) |
+| rows[].appId, appName | string | The app |
+| rows[].apiProductId, apiProductName | string | The API product |
+| rows[].organizationId, organizationName | string | The organization of the app |
+| rows[].planId, planName, planPricingType | string | The plan and its pricing type |
+| rows[].pendingApproval | boolean | The subscription waits for approval |
+| rows[].quotaUnlimited | boolean | The plan has no quota |
+| rows[].quotaConsumed, quotaLimit, quotaRemaining | number | Quota use in the quota window of the plan |
+| rows[].quotaPercent | number | Quota use as a percent |
+| rows[].quotaInterval | string | Quota window of the plan |
+| rows[].rateLimit, rateLimitInterval | number, string | Rate limit of the plan |
+| rows[].successCount, blockedCount, errorCount | number | Requests of the range by result |
+| rows[].timeMin, timeMax, timeAvg | number | Response time in milliseconds |
+| topQuota | array | The subscriptions with the highest quota use. Each item has `organizationName`, `appName`, `apiProductName`, `usagePercent` |
+| productDistribution | array | Requests for each product: `apiProductName`, `totalRequests` |
+| organizationDistribution | array | Requests for each organization: `organizationName`, `totalRequests` |
+
+## Related Documentation
+
+- [Production API Products](/api-reference/portal-apps/api-products)
+- [Portal Peer Reports](/api-reference/portal/portal-peer-reports)
+- [Portal Promotion](/api-reference/portal/portal-promotion)
+- [Common Contract](/api-reference/apiops-common-contract)

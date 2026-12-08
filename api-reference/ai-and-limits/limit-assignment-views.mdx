@@ -1,0 +1,428 @@
+---
+title: "Limit Assignment Views and Targets"
+description: "Reads what a subject inherits and what overlaps its limit assignments, counts who inherits an assignment, lists the plan tree of a project, and manages the out-of-target setting of the targets that rule assignments sit on."
+---
+
+## Overview
+
+These calls complete the [Limit Assignments Management API](/api-reference/limit-assignments). The first five are read-only views that the Limit Assignments screens of the **Manager** use to explain an assignment. The last two read and change the **out-of-target** setting of the targets of the request rate rule assignments.
+
+| Call | Path |
+|------|------|
+| [List Inherited Plans](#list-inherited) | `GET /apiops/projects/{projectName}/limit-assignments/inherited` |
+| [List Plan Overlaps](#list-plan-overlaps) | `GET /apiops/projects/{projectName}/limit-assignments/plan-overlaps` |
+| [List Inheritance Summaries](#list-inheritance-summaries) | `GET /apiops/projects/{projectName}/limit-assignments/inheritance-summaries` |
+| [Get Plan Tree](#get-plan-tree) | `GET /apiops/projects/{projectName}/limit-assignments/plan-tree` |
+| [List Targets](#list-targets) | `GET /apiops/projects/{projectName}/limit-assignments/targets` |
+| [Set Out-of-Target](#set-out-of-target) | `PUT /apiops/projects/{projectName}/limit-assignments/targets/out-of-target` |
+| [Unify a Target](#unify-target) | `POST /apiops/projects/{projectName}/limit-assignments/targets/actions/unify` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Permission |
+|-------|------------|
+| The reads | A member of the project with **Identity** or **AI Budgets** at `VIEW`, and the system project manager |
+| Set Out-of-Target, Unify | A member of the project with **Identity** or **AI Budgets** at `MANAGE`, and the system project manager |
+
+A system admin who is not such a member gets `404`. A caller who fails the rule gets `404 resourceNotFound` with `params.project`, before the names and the body are read.
+
+Assignments belong to a project, so the platform scope is not served: `admin` as `projectName` is `400 malformedRequest` with `params.reason = platformScopeNotSupported` for the system admin, and `404` for every other caller.
+
+## Shared rules {#shared-rules}
+
+### Naming a subject
+
+The reads take `subjectType` and `subjectKey` in the query string.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| subjectType | string | Yes | `API_CLIENT`, `CONSUMER`, `APPLICATION` or `ORGANIZATION` |
+| subjectKey | string | Yes | A consumer by its username, an application by its name, an organization by its code, an API client by its `apiClientKey` |
+
+- A missing `subjectType` or `subjectKey` is `400 malformedRequest` with `params.reason = required`.
+- `AUDIENCE_RULE`, `PROJECT` and `PLATFORM` are `400` with `params.reason = notAllowed`.
+- A key that names nothing in the project is `404 resourceNotFound`. A key of another project answers the same.
+- For `API_CLIENT` the value is the API client key, never the bearer key. The client ID of a virtual key is its bearer key, and it is refused with `400 malformedRequest` (`params.reason = virtualKeyInQuery`, `params.remedy = useApiClientKey`) without echoing the value. The client ID of an OAuth client is accepted. Never put a bearer key in a URL: the query string is kept in logs.
+
+### Store failure
+
+When the limit store cannot be read, the reads answer `503 temporarilyUnavailable` with `params.reason = limitStoreUnavailable`. They never answer an empty list instead.
+
+### Names, not IDs
+
+No answer carries a record ID or a project ID. Plans are named by their plan key, subjects by their key, targets by name.
+
+## List Inherited Plans {#list-inherited}
+
+Lists the limit plans a subject inherits: the **DESCENDANTS** assignments of its owner or its organizations that reach it. For each family, the nearest assignment that carries a template for the kind of the subject is listed, as the gateway applies it. It answers the same rows as the Manager screen.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-assignments/inherited?subjectType={subjectType}&subjectKey={subjectKey}
+```
+
+### Query Parameters
+
+See [Naming a subject](#shared-rules). `API_PROXY` answers an empty list.
+
+### Response (200 OK)
+
+A plain JSON array. It is not the paged envelope. Each item:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| bindingKey | string | The template assignment the subject inherits (a `DESCENDANTS` assignment above it) |
+| family | string | `REQUEST_RATE` or `AI_TOKEN_BUDGET` |
+| mode | string | `PLAN` or `CUSTOM` |
+| planKeys | array | The template's plans, by plan key (`PLAN` mode) |
+| planNames | array | The template's plans by name, in the order of `planKeys` |
+| customRuleSpec | object | A `CUSTOM` template's own limit, targets by name. See [Custom rule body](/api-reference/limit-assignment-runs#custom-rule-body). Absent for a `PLAN` template |
+| assignmentMode | string | How the template is counted: `SELF` or `DESCENDANTS` |
+| inheritTo | string | The kind of subject beneath the template's subject that inherits it |
+| target | object | The template's target, by name. A record the project may not name is left out |
+| fromSubjectType | string | Who carries the template: the owner of the subject (a consumer) or one of its organizations |
+| fromSubjectKey | string | The carrier by key: a consumer's username, an application's name, an organization's code |
+| fromSubjectName | string | Display name of the carrier |
+| distance | integer | How many links up the chain the template sits. `1` is the nearest owner or organization |
+| blockedByOwnAssignment | boolean | `true` when the subject holds an active assignment of its own in the same family, which takes precedence |
+
+```json
+[
+  {
+    "bindingKey": "lpb_9f2a1c",
+    "family": "REQUEST_RATE",
+    "mode": "PLAN",
+    "planKeys": ["standard-100rps"],
+    "planNames": ["Standard 100 rps"],
+    "assignmentMode": "DESCENDANTS",
+    "inheritTo": "API_CLIENT",
+    "target": { "type": "API_PROXY", "apiProxyName": "payments-api" },
+    "fromSubjectType": "ORGANIZATION",
+    "fromSubjectKey": "acme",
+    "fromSubjectName": "Acme Corp",
+    "distance": 1,
+    "blockedByOwnAssignment": false
+  }
+]
+```
+
+## List Plan Overlaps {#list-plan-overlaps}
+
+Call it before you add a plan to a subject. It lists every plan the project can see (or the subject holds) whose limits overlap an open assignment of the subject in one family. An assignment that certainly overlaps is refused by the assignment writes (`409`, `params.reason = limit.binding.planOverlap`).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-assignments/plan-overlaps?subjectType={subjectType}&subjectKey={subjectKey}&family={family}
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|----------|----------|-------------|
+| subjectType, subjectKey | string | Yes | See [Naming a subject](#shared-rules) |
+| family | string | Yes | `REQUEST_RATE` or `AI_TOKEN_BUDGET`. Missing is `400 malformedRequest` with `params.reason = required` |
+
+### Response (200 OK)
+
+A plain JSON array. It is empty when the subject holds nothing in the family. Each item:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| planKey | string | The plan that would overlap if it were added, by key |
+| bindingKey | string | The held assignment it overlaps |
+| status | string | Status of the held assignment |
+| mode | string | Mode of the held assignment |
+| assignmentMode, inheritTo | string | How the held assignment is counted |
+| heldPlanKey | string | The plan of the held assignment, by key. Absent for a custom limit |
+| heldPlanName | string | The name of that plan |
+| conditional | boolean | `true` when every overlap depends on a request condition of either plan, so the overlap is uncertain |
+| targets | array | Where the two overlap, by name. A target of type `ALL` is the general limit |
+
+```json
+[
+  {
+    "planKey": "premium-500rps",
+    "bindingKey": "lpb_9f2a1c",
+    "status": "ACTIVE",
+    "mode": "PLAN",
+    "assignmentMode": "SELF",
+    "heldPlanKey": "standard-100rps",
+    "heldPlanName": "Standard 100 rps",
+    "conditional": false,
+    "targets": [ { "type": "API_PROXY", "apiProxyName": "payments-api" } ]
+  }
+]
+```
+
+## List Inheritance Summaries {#list-inheritance-summaries}
+
+Counts how far each **DESCENDANTS** assignment reaches: how many subjects of the kind it hands the plan to sit beneath its subject, and how many of them keep an active assignment of their own in the same family. The rest inherit it. No subject is named.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-assignments/inheritance-summaries?bindingKeys={bindingKey}&bindingKeys={bindingKey}
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| bindingKeys | string | Yes | The assignments to count, by `bindingKey`. Repeat the parameter, at most 200. Missing is `400 malformedRequest` with `params.reason = required`. More than 200 is `400` with `params.maxSize` |
+
+### Response (200 OK)
+
+A plain JSON array. A `SELF` assignment answers zeros and no `inheritTo`. A key the project does not know is left out.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| bindingKey | string | The assignment |
+| assignmentMode | string | `SELF` or `DESCENDANTS` |
+| inheritTo | string | The kind of subject beneath the assignment's subject that inherits it. Absent for `SELF` |
+| total | integer | How many subjects of that kind sit beneath the assignment's subject |
+| withOwnAssignment | integer | How many of them keep an active assignment of their own in the same family |
+
+```json
+[
+  { "bindingKey": "lpb_9f2a1c", "assignmentMode": "DESCENDANTS", "inheritTo": "API_CLIENT", "total": 42, "withOwnAssignment": 5 }
+]
+```
+
+## Get Plan Tree {#get-plan-tree}
+
+Shows the limit plans of the project as a tree: the project at the root, its organizations and consumers below. For each node there is one row per plan, with where the plan comes from. API clients are not nodes of the tree. The Excel export of the screen is not served.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-assignments/plan-tree
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| search | string | No | Part of an organization or consumer name, without regard to case |
+| planKeys | string | No | Plans to show, by plan key. Repeat the parameter, at most 200. A key the project does not know is `404` |
+| source | string | No | `OWN`, `INHERITED`, `OVERRIDES` or `NONE`. Another value is `400 malformedRequest` with `params.reason = sourceInvalid`. Without `source` the tree lists the nodes a plan applies to. `NONE` lists the project, organizations and consumers no plan applies to |
+
+A filtered answer keeps the path to each match: the rows on the path have `matched = false`.
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| rows | array | The rows in tree order: one per plan of a node. A node with nothing has one `NONE` row |
+| planLimits | object | The limit body of each plan the rows name, by plan key, targets by name |
+| truncated | boolean | `true` when the project holds more consumers than the tree reads |
+| consumerLimit | integer | The most consumers that are read |
+
+Each row:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| level | string | `PLATFORM`, `PROJECT`, `ORGANIZATION` or `CONSUMER` |
+| key | string | The node by key: an organization's code, a consumer's username, the project's name. Absent for the platform |
+| parentLevel, parentKey | string | The parent node. Absent for the project |
+| depth | integer | Depth in the tree |
+| name | string | Display name of the node |
+| path | string | The display names from the platform down to the node, joined by ` / ` |
+| firstOfNode | boolean | `true` on the first row of a node |
+| hasChildren | boolean | `true` when the node has children |
+| planKind | string | `PLAN`, `CUSTOM` (an inline limit), `OFF` (no limit on purpose) or `NONE` |
+| planKey, planName | string | The plan of the row |
+| family | string | `REQUEST_RATE` or `AI_TOKEN_BUDGET` |
+| source | string | `OWN`, `INHERITED` (`sourceName` is the node it comes from), `OVERRIDES` (`sourceName` is the plans of the template the own assignment replaces), `PLATFORM` (a platform plan, shown on the project's own node) or `NONE` |
+| sourceName | string | See `source` |
+| matched | boolean | `true` when the row matches the filters |
+
+```json
+{
+  "rows": [
+    {
+      "level": "ORGANIZATION",
+      "key": "acme",
+      "parentLevel": "PROJECT",
+      "parentKey": "finance",
+      "depth": 1,
+      "name": "Acme Corp",
+      "path": "All projects / finance / Acme Corp",
+      "firstOfNode": true,
+      "hasChildren": true,
+      "planKind": "PLAN",
+      "planKey": "standard-100rps",
+      "planName": "Standard 100 rps",
+      "family": "REQUEST_RATE",
+      "source": "OWN",
+      "matched": true
+    }
+  ],
+  "planLimits": {
+    "standard-100rps": {
+      "requestRate": { "overflowAction": "BLOCK" },
+      "targetedRules": [
+        {
+          "target": { "type": "API_PROXY", "apiProxyName": "payments-api" },
+          "requestRate": { "windows": [ { "permittedMessageCount": 100, "interval": "ONE_SECOND" } ] }
+        }
+      ]
+    }
+  },
+  "truncated": false,
+  "consumerLimit": 1000
+}
+```
+
+## List Targets {#list-targets}
+
+Lists the targets of the request rate **rule assignments** (the assignments of a condition rather than one fixed identity). For each target that carries at least one active rule assignment, the answer shows what happens to a caller that no rule assignment names. Draft and ended rule assignments and AI token budget rules are not counted.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/limit-assignments/targets
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+The list envelope of the [Common Contract](/api-reference/apiops-common-contract#pagination). The rows keep the order of the screen: the first rule assignment of each target, oldest first. Each item:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| target | object | The target by name, in the target form of the plan body. See [Targets of a limit](/api-reference/limit-plans-management-api#targets-of-a-limit--target). A record the project may not name (another project's, a deleted one) is left out |
+| bindingCount | integer | How many active rule assignments share the target |
+| outOfTargetAction | string | `BLOCK`, `NONE` or `GENERAL_QUOTA`. The setting of the first rule assignment, in assignment order |
+| generalQuotaMode | string | `TOTAL` or `PER_IDENTITY`, for `GENERAL_QUOTA` |
+| generalQuotaWindows | array | The windows of the general quota |
+| mixed | boolean | `true` when the rule assignments of the target do not agree on the setting. [Unify a Target](#unify-target) resolves it |
+| bindingKeys | array | The rule assignments of the target, in assignment order |
+| versions | object | The version of each rule assignment, by `bindingKey`. They are the `expectedVersions` of [Set Out-of-Target](#set-out-of-target) |
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "target": { "type": "API_PROXY", "apiProxyName": "payments-api" },
+      "bindingCount": 2,
+      "outOfTargetAction": "GENERAL_QUOTA",
+      "generalQuotaMode": "TOTAL",
+      "generalQuotaWindows": [ { "permittedMessageCount": 10, "interval": "ONE_MINUTE" } ],
+      "mixed": false,
+      "bindingKeys": ["lpb_1a2b3c", "lpb_4d5e6f"],
+      "versions": { "lpb_1a2b3c": 3, "lpb_4d5e6f": 1 }
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+## Set Out-of-Target {#set-out-of-target}
+
+Chooses what happens, on one target, to a caller that no rule assignment names. The setting is written on every active request rate rule assignment of the target, and the rule assignments are pushed to the gateways in one pass. It is the same step as the Manager's own out-of-target write.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/limit-assignments/targets/out-of-target
+```
+
+### Request Body
+
+```json
+{
+  "target": { "type": "API_PROXY", "apiProxyName": "payments-api" },
+  "outOfTargetAction": "GENERAL_QUOTA",
+  "generalQuotaMode": "TOTAL",
+  "generalQuotaWindows": [ { "permittedMessageCount": 10, "interval": "ONE_MINUTE" } ],
+  "expectedVersions": { "lpb_1a2b3c": 3, "lpb_4d5e6f": 1 }
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| target | object | Yes | The target by name, as [List Targets](#list-targets) answers it. `target.type` is required. A name resolves in the path project only. A target the list answers without a name cannot be named here |
+| outOfTargetAction | string | Yes | `BLOCK`, `NONE` or `GENERAL_QUOTA` |
+| generalQuotaMode | string | No | `GENERAL_QUOTA` only: `TOTAL` (default when left out) or `PER_IDENTITY`. With `BLOCK` or `NONE` the stored mode is kept when it is left out |
+| generalQuotaWindows | array | No | `GENERAL_QUOTA` only: at least one window. Each window has `permittedMessageCount` and `interval` (both required, at least `1` for the count and for `periodLength`), and optionally `periodLength`, `windowType` and `countingMode`, as in [Request Rate arm](/api-reference/limit-plans-management-api). With `BLOCK` or `NONE` the stored windows are kept and windows sent are not written |
+| expectedVersions | object | No | The versions you read, by `bindingKey`. If a listed rule assignment changed since, the call is refused and nothing is written. A rule assignment left out is not checked |
+
+A rule assignment that is created or edited on a target that already has an active rule assignment takes the setting of the target. This call changes the setting of all of them.
+
+### Response (200 OK)
+
+The target as [List Targets](#list-targets) answers it, with the new versions.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.reason = bodyRequired`). `target`, `target.type` or `outOfTargetAction` is missing (`params.reason = required`, `params.parameter` names it). A window lacks `permittedMessageCount` or `interval` (`required`), or a count or period length is below 1 (`belowMinimum`). A null element in a list or a null version (`nullElement`). `GENERAL_QUOTA` without a window (`params.reason = limit.binding.audienceRuleShape`, `params.remedy = sendGeneralQuotaWindows`). An unknown name in the target (`params.reason = limit.plan.targetNotFound`, `params.field` names it; the same answer for a name that exists only in another project). A target without an active request rate rule assignment (`params.reason = limit.binding.targetNoActiveRule`, `params.remedy = listTheTargets`). The platform scope (`platformScopeNotSupported`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, or a caller without the permission |
+| 409 | lifecycleConflict | A listed rule assignment changed since you read it (`params.reason = limit.binding.versionConflict`, `params.remedy = readTheTargetsAgain`) |
+
+## Unify a Target {#unify-target}
+
+Call it when [List Targets](#list-targets) answers `mixed = true` for a target. Every active request rate rule assignment of the target takes the most restrictive setting one of them already holds: `BLOCK`, then `GENERAL_QUOTA`, then `NONE`. A `GENERAL_QUOTA` winner brings the mode and windows of the first rule assignment that holds it. The rule assignments are pushed to the gateways in one pass.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/limit-assignments/targets/actions/unify
+```
+
+### Request Body
+
+The body names the target only. No setting is sent.
+
+```json
+{
+  "target": { "type": "API_PROXY", "apiProxyName": "payments-api" }
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| target | object | Yes | The target by name, as [List Targets](#list-targets) answers it. `target.type` is required |
+
+### Response (200 OK)
+
+The target as [List Targets](#list-targets) answers it, with the new versions.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`bodyRequired`), `target` or `target.type` is missing (`required`), a null element (`nullElement`), an unknown name in the target (`limit.plan.targetNotFound`), a target without an active request rate rule assignment (`limit.binding.targetNoActiveRule`, `params.remedy = listTheTargets`), or the platform scope |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, or a caller without the permission |
+| 409 | lifecycleConflict | The rule assignments of the target already agree (`params.reason = limit.binding.targetNotMixed`). Nothing is written |
+
+## Related Documentation
+
+- [Limit Assignments Management API](/api-reference/limit-assignments)
+- [Limit Plan Audience and Tools](/api-reference/ai-and-limits/limit-plan-audience)
+- [Limit Plans Management API](/api-reference/limit-plans-management-api)
+- [Common Contract](/api-reference/apiops-common-contract)

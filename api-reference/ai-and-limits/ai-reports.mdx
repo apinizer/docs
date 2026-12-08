@@ -1,0 +1,686 @@
+---
+title: "AI Reports"
+description: "Reads the AI analytics reports of a project: headline figures, breakdowns, the dashboard charts, time to first token, the gateway lists, the sub-daily token trend, guardrail hits and events, cache efficiency, recent alerts, shadow AI usage and the freshness of the daily rollup. All calls are read-only."
+---
+
+## Overview
+
+These calls expose the **AI analytics** screens of the **Manager** to other systems. Every figure is the figure the screen shows: it is read through the same service, with the project of the path as the only scope. The cross-project views of the screen (several projects, every project, the project, deployment and team breakdowns) are not offered.
+
+Nothing is written. The Excel exports and the manual rollup run are not part of the Management API. For the consumption of one consumer, organization or API proxy, see [Usage Reports](/api-reference/usage-reports).
+
+| Call | Path |
+|------|------|
+| [Get KPI](#get-kpi) | `GET /apiops/projects/{projectName}/ai-reports/kpi` |
+| [Get Breakdown](#get-breakdown) | `GET /apiops/projects/{projectName}/ai-reports/breakdowns/{breakdown}` |
+| [Get Group Drilldown](#get-group-drilldown) | `GET /apiops/projects/{projectName}/ai-reports/group-drilldown` |
+| [Get Dashboard](#get-dashboard) | `GET /apiops/projects/{projectName}/ai-reports/dashboard` |
+| [Get Provider TTFT](#get-provider-ttft) | `GET /apiops/projects/{projectName}/ai-reports/provider-ttft` |
+| [List LLM Gateways](#list-llm-gateways) | `GET /apiops/projects/{projectName}/ai-reports/llm-gateways` |
+| [Get Token Trend](#get-token-trend) | `GET /apiops/projects/{projectName}/ai-reports/token-trend` |
+| [Get Guardrail Hits](#get-guardrail-hits) | `GET /apiops/projects/{projectName}/ai-reports/guardrail-hits` |
+| [List Guardrail Events](#list-guardrail-events) | `GET /apiops/projects/{projectName}/ai-reports/guardrail-events` |
+| [Get Cache Efficiency](#get-cache-efficiency) | `GET /apiops/projects/{projectName}/ai-reports/cache-efficiency` |
+| [List Recent Alerts](#list-recent-alerts) | `GET /apiops/projects/{projectName}/ai-reports/recent-alerts` |
+| [Get Shadow Usage](#get-shadow-usage) | `GET /apiops/projects/{projectName}/ai-reports/shadow-usage` |
+| [Get Rollup Status](#get-rollup-status) | `GET /apiops/projects/{projectName}/ai-reports/rollup-status` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+Permission: a system role that holds the **Dashboards**, **Metrics** or **Reports** page (**Administration > Analytics**), the system project manager, or a member of the project with `VIEW` in **AI_ANALYTICS** or **ANALYTICS**. Any other caller gets `404 resourceNotFound` with `params.project`, the same answer as an unknown project, before any parameter is read.
+
+The platform scope is not served: `admin` as `projectName` is `400 malformedRequest` with `params.reason = platformScopeNotSupported`.
+
+## Shared rules {#shared-rules}
+
+### Period
+
+The reports that take a period read `from` and `to`:
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the period. ISO-8601 instant, offset date-time or date (UTC). Default: 24 hours before `to` |
+| to | string | No | End of the period. Same formats. Default: now |
+
+The period is at most the number of days set in **System Settings > Reporting** (default 31). A wider period is `400 malformedRequest` with `params.reason = rangeTooWide` and `params.maxDays`. A `from` after `to` or a value that cannot be parsed is `400 malformedRequest` too.
+
+The answer carries a `period` object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period.from | string | Start of the period asked for (UTC) |
+| period.to | string | End of the period asked for (UTC) |
+| period.measuredFrom | string | Start of what was measured. For a daily rollup read, the start of the first UTC day |
+| period.measuredTo | string | End of what was measured. For a daily rollup read, the end of the last UTC day |
+
+### Sources
+
+- **Daily rollup.** Token, request and cost totals of the KPI, the breakdowns, the group drilldown and the dashboard come from the daily rollup, so they cover whole UTC days. Their `notes` carry `daily-rollup-whole-utc-days`. See [Get Rollup Status](#get-rollup-status) for how fresh it is.
+- **Live.** The other reports read the traffic log of one environment. They take a required `environmentName`: the name of an environment of the project. An unknown environment is `404 resourceNotFound` with `params.environment`; a blank one is `400 malformedRequest`.
+
+### Names, not IDs
+
+No answer carries an internal ID or the identity of the caller of the traffic log. A consumer travels as its consumer key and name, an organization as its code, an API proxy, a provider or an environment as its name. A row that cannot be named (a deleted consumer or API proxy, or an organization of another project) is not itemised: its figures are summed in the `unattributed` block and `notes` carries `unresolved-rows-dropped`.
+
+### Errors that every report can answer
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The platform scope (`params.reason = platformScopeNotSupported`), a period that is too wide or inverted, a value that is not one of the allowed ones (`params.reason = unsupportedValue`, `params.allowed`) |
+| 401 | invalidToken | The token is missing, unknown or revoked |
+| 401 | tokenExpired | The token has expired |
+| 404 | resourceNotFound | Unknown project, a caller without the permission, an unknown `apiProxyName` (`params.apiProxy`) or `environmentName` (`params.environment`) |
+| 503 | temporarilyUnavailable | The report store cannot be read: `params.reason = aiReportUnavailable`. The answer is never an empty report. An environment without a traffic log connection answers `params.reason = trafficLogUnavailable` |
+
+The sections below list only what is specific to a report.
+
+## Get KPI {#get-kpi}
+
+The headline AI figures of the project for a period.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/kpi
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+| environmentName | string | No | Read the live latency figures from this environment |
+
+Token and request totals come from the daily rollup. The latency averages are read live.
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period | object | See [Period](#shared-rules) |
+| apiProxyName, environmentName | string | The filters that were applied |
+| totalTokens | integer | Input, output and cached tokens |
+| activeConsumers | integer | Consumers with usage in the period |
+| averageTokensPerConsumer | integer | `totalTokens` divided by `activeConsumers` |
+| topConsumer | object | The consumer with the highest cost: `consumerKey`, `name`, `costUsd`. Absent when there is none or it cannot be named |
+| totalRequests, failedRequests | integer | Request counts |
+| errorRatePercent | number | Error rate in percent |
+| avgFirstTokenLatencyMs | number | Average time to first token |
+| avgGatewayLatencyMs | number | Average gateway latency |
+| avgTimePerOutputTokenMs | number | Average time per output token |
+| avgGuardrailTotalMs | number | Average time in guardrails |
+| avgInferenceMs | number | Average time in the provider call |
+| avgOverheadMs | number | Average gateway overhead |
+| vectorDbSkipCount | integer | Calls where the vector layer was skipped |
+| partial | boolean | `true` when a live figure could not be read |
+| notes | array | `daily-rollup-whole-utc-days`, `unresolved-rows-dropped`, `live-part-unreadable` |
+
+```json
+{
+  "period": {
+    "from": "2027-01-01T00:00:00Z",
+    "to": "2027-01-08T00:00:00Z",
+    "measuredFrom": "2027-01-01T00:00:00Z",
+    "measuredTo": "2027-01-08T00:00:00Z"
+  },
+  "totalTokens": 18450210,
+  "activeConsumers": 14,
+  "averageTokensPerConsumer": 1317872,
+  "topConsumer": { "consumerKey": "partner-a", "name": "Partner A", "costUsd": 128.4 },
+  "totalRequests": 42110,
+  "failedRequests": 310,
+  "errorRatePercent": 0.74,
+  "avgFirstTokenLatencyMs": 402.5,
+  "avgGatewayLatencyMs": 1760.1,
+  "partial": false,
+  "notes": ["daily-rollup-whole-utc-days"]
+}
+```
+
+## Get Breakdown {#get-breakdown}
+
+The tokens, requests and cost of the project per dimension, highest cost first.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/breakdowns/{breakdown}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name |
+| breakdown | string | Yes | `consumers`, `organizations`, `organizational-units` (LDAP organizational units), `api-proxies` or `models` (per provider and model). The screen's `projects`, `deployment-types` and `teams` are refused with `400 malformedRequest`, `params.reason = platformScopeNotSupported`. Any other value is `400` with `params.reason = unsupportedValue` and `params.allowed` |
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+| environmentName | string | No | `models` only: read live from this environment. For another breakdown it is `400` with `params.reason = notSupportedForBreakdown` |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+`models` is read live when `environmentName` or `apiProxyName` is given; every other case reads the daily rollup.
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, breakdown, apiProxyName, environmentName | | The period and the filters that were applied |
+| items | array | The rows of the page |
+| page, size, totalElements, totalPages | | Paging of `items` |
+| unattributed | object | Usage of the rows that could not be named. See `usage` below |
+| notes | array | As in the [KPI](#get-kpi) |
+
+Row fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| key | string | The reference of the row: consumer key, organization code, API proxy name, or the provider and model |
+| name | string | Display name |
+| provider | string | Provider code (`models` only) |
+| model | string | Model ID (`models` only) |
+| usage | object | `tokenInput`, `tokenOutput`, `tokenCached`, `totalRequests`, `failedRequests`, `cachedRequests`, `costTotalUsd`, `costInputUsd`, `costOutputUsd`, `costCachedUsd` |
+| memberCount | integer | Members of the organization (`organizations` only) |
+| ttftP50Ms, ttftP95Ms | number | Median and 95th percentile time to first token (live `models` rows only) |
+
+```json
+{
+  "period": { "from": "2027-01-01T00:00:00Z", "to": "2027-01-08T00:00:00Z" },
+  "breakdown": "consumers",
+  "items": [
+    {
+      "key": "partner-a",
+      "name": "Partner A",
+      "usage": {
+        "tokenInput": 8200000,
+        "tokenOutput": 2100000,
+        "tokenCached": 400000,
+        "totalRequests": 12040,
+        "failedRequests": 80,
+        "cachedRequests": 900,
+        "costTotalUsd": 128.4
+      }
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "notes": ["daily-rollup-whole-utc-days"]
+}
+```
+
+## Get Group Drilldown {#get-group-drilldown}
+
+The tokens, requests and cost of each consumer of one consumer organization, highest cost first.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/group-drilldown
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| organizationCode | string | Yes | Code of a consumer organization of the project. Blank is `400 malformedRequest` (`params.field = organizationCode`). An unknown code, or a code of another project, is `404 resourceNotFound` (`params.organization`) |
+| from, to | string | No | The [period](#shared-rules) |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+The answer of [Get Breakdown](#get-breakdown), with `breakdown = group-drilldown` and `organizationCode` set. The rows are consumers (`key` is the consumer key).
+
+## Get Dashboard {#get-dashboard}
+
+The AI dashboard charts: the daily token and cost trend, the provider and model shares and the running cost of the current UTC month.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/dashboard
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+| environmentName | string | No | Read the provider and model shares live from this environment |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, apiProxyName, environmentName | | The period and the filters that were applied |
+| tokenTrend | array | Per day: `date`, `tokenInput`, `tokenOutput`, `tokenCached`, `totalRequests`, `costTotalUsd` |
+| providerShare | array | Per provider: `providerCode`, `providerName`, `tokenTotal`, `costTotalUsd`, `sharePercent` |
+| modelShare | array | Per model: `modelId`, `displayName`, `tokenTotal`, `costTotalUsd`, `sharePercent`, `ttftP50Ms`, `ttftP95Ms` |
+| costBurndown | array | The running cost from the start of the current UTC month: `date`, `cumulativeCostUsd` |
+| liveBreakdown | boolean | `true` when the shares were read live from the environment |
+| partial | boolean | `true` when the live shares could not be read. They are then empty |
+| notes | array | As in the [KPI](#get-kpi) |
+
+```json
+{
+  "tokenTrend": [
+    { "date": "2027-01-01", "tokenInput": 1200000, "tokenOutput": 310000, "tokenCached": 40000, "totalRequests": 6010, "costTotalUsd": 18.2 }
+  ],
+  "providerShare": [
+    { "providerCode": "openai", "providerName": "primary-llm", "tokenTotal": 17000000, "costTotalUsd": 120.5, "sharePercent": 92.1 }
+  ],
+  "modelShare": [
+    { "modelId": "gpt-4o", "displayName": "gpt-4o", "tokenTotal": 17000000, "costTotalUsd": 120.5, "sharePercent": 92.1 }
+  ],
+  "costBurndown": [
+    { "date": "2027-01-01", "cumulativeCostUsd": 18.2 }
+  ],
+  "liveBreakdown": false,
+  "partial": false,
+  "notes": ["daily-rollup-whole-utc-days"]
+}
+```
+
+## Get Provider TTFT {#get-provider-ttft}
+
+The median and 95th percentile time to first token of the streaming LLM calls of the last 24 hours, per LLM provider and model, read live from every environment of the project. The call takes no parameter besides the project.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/provider-ttft
+```
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| windowHours | integer | The window of the figures, in hours |
+| live | boolean | `true`: the figures are read live |
+| partial | boolean | `true` when the traffic log of at least one environment could not be read |
+| failedEnvironments | array | `environmentName` and `reason` of each environment that could not be read |
+| providers | array | Per LLM provider: `providerName`, `streamingRequests`, `ttftP50Ms`, `ttftP95Ms`, `environmentName`, `environments` (the same figures per environment) and `models` (`modelId`, `streamingRequests`, `ttftP50Ms`, `ttftP95Ms`, `environmentName`, `environments`) |
+| notes | array | `unresolved-rows-dropped` when a provider that cannot be named (deleted) is left out |
+
+When no environment could be read the answer is `503 temporarilyUnavailable`.
+
+```json
+{
+  "windowHours": 24,
+  "live": true,
+  "partial": false,
+  "failedEnvironments": [],
+  "providers": [
+    {
+      "providerName": "primary-llm",
+      "streamingRequests": 3120,
+      "ttftP50Ms": 380.0,
+      "ttftP95Ms": 910.0,
+      "models": [
+        { "modelId": "gpt-4o", "streamingRequests": 3120, "ttftP50Ms": 380.0, "ttftP95Ms": 910.0 }
+      ]
+    }
+  ],
+  "notes": []
+}
+```
+
+## List LLM Gateways {#list-llm-gateways}
+
+The names of the API proxies of one gateway type in the project. They are the values the other reports accept as `apiProxyName`.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/llm-gateways
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| gatewayType | string | No | `AI` (default), `MCP` or `A2A`. Any other value is `400 malformedRequest` with `params.reason = unsupportedValue` |
+
+### Response (200 OK)
+
+```json
+{
+  "gatewayType": "AI",
+  "apiProxyNames": ["support-assistant", "translation-gateway"]
+}
+```
+
+The names are sorted without regard to case.
+
+## Get Token Trend {#get-token-trend}
+
+The input, output and cached tokens and the cost of the project per 15 minutes, hour or 3 hours, read live from one environment.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/token-trend
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| from, to | string | No | The [period](#shared-rules). At most 168 hours: a wider period is `400 malformedRequest` with `params.reason = rangeTooWide` and `params.maxHours = 168` |
+| interval | string | No | `15m`, `1h` or `3h`. Default: chosen from the period |
+| timeZone | string | No | An IANA time zone for the buckets. Default `UTC`. An unknown zone is `400` with `params.reason = unsupportedValue` |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, environmentName, apiProxyName | | The period and the filters that were applied |
+| interval | string | The bucket size that was used |
+| timeZone | string | The zone of the buckets |
+| points | array | Per bucket: `bucketStart` (`yyyy-MM-ddTHH:mm` in `timeZone`), `tokenInput`, `tokenOutput`, `tokenCached`, `costUsd` |
+
+```json
+{
+  "environmentName": "production",
+  "interval": "1h",
+  "timeZone": "UTC",
+  "points": [
+    { "bucketStart": "2027-01-12T09:00", "tokenInput": 52000, "tokenOutput": 14000, "tokenCached": 1200, "costUsd": 0.84 }
+  ]
+}
+```
+
+## Get Guardrail Hits {#get-guardrail-hits}
+
+How often the AI guardrails and PII detection acted in the project: totals, counts per provider and category, the daily trend, the latest events and the API proxies with events. No caller identity and no prompt text.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/guardrail-hits
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, environmentName, apiProxyName | | The period and the filters that were applied |
+| totalGuardrailHits, totalPiiDetections | integer | Totals |
+| jailbreakCount, safetyBypassCount, externalUnsafeCount, externalFailureCount | integer | Counts of the special cases of the guardrails |
+| byProvider | array | `name`, `count` |
+| byCategory | array | `category`, `displayName`, `group`, `count` |
+| categoryTrend | array | `date`, `category`, `count` |
+| trend | array | `date`, `guardrailHits`, `piiDetections` |
+| latestEvents | array | The latest events, at most 100. See the [events](#guardrail-event-fields) |
+| apiProxyNames | array | API proxies with events |
+
+```json
+{
+  "environmentName": "production",
+  "totalGuardrailHits": 42,
+  "totalPiiDetections": 17,
+  "jailbreakCount": 3,
+  "safetyBypassCount": 0,
+  "externalUnsafeCount": 1,
+  "externalFailureCount": 0,
+  "byProvider": [ { "name": "builtin", "count": 42 } ],
+  "byCategory": [ { "category": "jailbreak", "displayName": "Jailbreak", "group": "security", "count": 3 } ],
+  "trend": [ { "date": "2027-01-12", "guardrailHits": 8, "piiDetections": 2 } ],
+  "latestEvents": [],
+  "apiProxyNames": ["support-assistant"]
+}
+```
+
+## List Guardrail Events {#list-guardrail-events}
+
+Pages through the guardrail and PII events of the project, newest first.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/guardrail-events
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+| eventType | string | No | `GUARDRAIL` or `PII` |
+| action | string | No | `FLAG` or `BLOCK` |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+Only the first 10000 events can be paged. A page that reaches past them is `400 malformedRequest` with `params.reason = resultWindowExceeded` and `params.maxResults`: narrow the period or the filters.
+
+### Response (200 OK)
+
+The answer has `period`, `environmentName`, `apiProxyName`, `items`, `page`, `size`, `totalElements` and `totalPages`. This list has no `status` or `sort` member.
+
+#### Guardrail event fields {#guardrail-event-fields}
+
+| Field | Type | Description |
+|-------|------|-------------|
+| eventType | string | `GUARDRAIL` or `PII` |
+| category | string | Category of the event |
+| apiProxyName | string | Name of the API proxy |
+| timestamp | string | Time of the event |
+| action | string | `FLAG` or `BLOCK` |
+| provider | string | The external provider that judged the event, when there is one |
+| verdict | string | The verdict of that provider |
+
+```json
+{
+  "environmentName": "production",
+  "items": [
+    {
+      "eventType": "GUARDRAIL",
+      "category": "jailbreak",
+      "apiProxyName": "support-assistant",
+      "timestamp": "2027-01-12T09:15:02Z",
+      "action": "BLOCK"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+## Get Cache Efficiency {#get-cache-efficiency}
+
+The semantic cache hit rate of the AI calls of the project: overall, per day, and per API proxy and path, with the latency and cost saved where known.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/cache-efficiency
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| from, to | string | No | The [period](#shared-rules) |
+| apiProxyName | string | No | Only this API proxy (exact name) |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, environmentName, apiProxyName | | The period and the filters that were applied |
+| hitRatePercent | number | Overall hit rate |
+| cachedRequestsTotal, totalRequests | integer | Cached and total requests |
+| hitRateTrend | array | `date`, `hitRatePercent` |
+| avgLatencySavingSeconds | number | Average latency saved, where known |
+| costSavingUsd | number | Cost saved, where known |
+| rows | array | Per API proxy and path: `apiProxyName`, `relativePath`, `totalRequests`, `cachedRequests`, `hitRatePercent`, `latencySavingHours`, `costSavingUsd` |
+
+```json
+{
+  "environmentName": "production",
+  "hitRatePercent": 21.4,
+  "cachedRequestsTotal": 900,
+  "totalRequests": 4205,
+  "hitRateTrend": [ { "date": "2027-01-12", "hitRatePercent": 22.0 } ],
+  "rows": [
+    { "apiProxyName": "support-assistant", "relativePath": "/v1/chat/completions", "totalRequests": 4205, "cachedRequests": 900, "hitRatePercent": 21.4 }
+  ]
+}
+```
+
+## List Recent Alerts {#list-recent-alerts}
+
+The latest AI alerts of the project, newest first: quota soft cap and quota alert hits and provider failovers (from the traffic log of the environment) and LLM provider down transitions (from the provider health history). No consumer identity.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/recent-alerts
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| from, to | string | No | The [period](#shared-rules) |
+| limit | integer | No | Alerts to return. Default `10`, from `1` to `50`. Otherwise `400 malformedRequest` with `params.reason = outOfRange`, `params.min` and `params.max` |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| period, environmentName | | The period and the environment |
+| limit | integer | The limit that was applied |
+| totalInWindow | integer | Alerts in the period |
+| alerts | array | Per alert: `at`, `type` (`QUOTA_SOFT_CAP`, `QUOTA_ALERT`, `FAILOVER` or `PROVIDER_DOWN`), `severity`, `title` (the soft cap percent for `QUOTA_SOFT_CAP`, the source provider for `FAILOVER`), `providerCode` (the provider name for `PROVIDER_DOWN`), `apiProxyName` |
+
+```json
+{
+  "environmentName": "production",
+  "limit": 10,
+  "totalInWindow": 1,
+  "alerts": [
+    { "at": "2027-01-12T08:40:00Z", "type": "FAILOVER", "severity": "WARNING", "title": "primary-llm", "providerCode": "openai", "apiProxyName": "support-assistant" }
+  ]
+}
+```
+
+## Get Shadow Usage {#get-shadow-usage}
+
+The AI assets of the project (LLM providers, models, MCP and A2A targets) with what the traffic log observed in the last days, and the findings: traffic to an unregistered or uncataloged target, a provider that is down, a drifted endpoint.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/shadow-usage
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Environment whose traffic log is read |
+| days | integer | No | Days of traffic to observe. Default `1`, at most the Reporting days of System Settings. Otherwise `400` with `params.reason = outOfRange`, `params.min` and `params.max` |
+| severity | string | No | `CRITICAL`, `WARNING` or `ALL` (default) |
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| days, environmentName | | The window and the environment |
+| totalAssets, approvedAssets, shadowAssets | integer | Asset counts |
+| criticalCount, warningCount | integer | Findings by severity |
+| downProviderCount, uncatalogedModelCount, unregisteredTargetCount, driftedTargetCount | integer | Findings by kind |
+| truncated | boolean | `true` when the lists were cut |
+| inventory | array | Per asset: `assetType`, `assetName`, `providerCode`, `deploymentType`, `endpointHost`, `inCatalog`, `declaredModelCount`, `healthStatus`, `driftDetected`, `downProvider`, `pinnedCatalogHashShort`, `observedRequestCount`, `unattributedRequestCount`, `lastSeen` |
+| findings | array | Per finding: `code`, `severity`, `assetType`, `assetName`, `providerCode`, `modelId`, `endpointHost`, `apiProxyName`, `providerName`, `observedRequestCount`, `unattributedRequestCount`, `lastSeen`, `detail`, `usedBy` |
+
+```json
+{
+  "days": 1,
+  "environmentName": "production",
+  "totalAssets": 6,
+  "approvedAssets": 5,
+  "shadowAssets": 1,
+  "criticalCount": 0,
+  "warningCount": 1,
+  "downProviderCount": 0,
+  "uncatalogedModelCount": 1,
+  "unregisteredTargetCount": 0,
+  "driftedTargetCount": 0,
+  "truncated": false,
+  "inventory": [
+    { "assetType": "LLM_PROVIDER", "assetName": "primary-llm", "providerCode": "openai", "inCatalog": true, "declaredModelCount": 3, "downProvider": false, "observedRequestCount": 4205, "unattributedRequestCount": 0 }
+  ],
+  "findings": []
+}
+```
+
+## Get Rollup Status {#get-rollup-status}
+
+When the daily AI usage rollup (the source of the token, request and cost totals of the other reports) last ran and finished, when it runs next, and whether it is running now. The call takes no parameter besides the project.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ai-reports/rollup-status
+```
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| lastRunAt | string | When the rollup last started |
+| nextRunAt | string | When it runs next |
+| running | boolean | `true` while it runs |
+| cooldownUntil | string | The time before which a manual run is not accepted |
+| scheduled | boolean | `true` when the rollup is scheduled |
+| lastManualRequestAt | string | When a manual run was last requested |
+| lastFinishedAt | string | When the rollup last finished |
+
+```json
+{
+  "lastRunAt": "2027-01-12T09:00:00Z",
+  "nextRunAt": "2027-01-12T10:00:00Z",
+  "running": false,
+  "scheduled": true,
+  "lastFinishedAt": "2027-01-12T09:02:11Z"
+}
+```
+
+## Related Documentation
+
+- [Usage Reports](/api-reference/usage-reports)
+- [AI Traces](/api-reference/ai-and-limits/ai-traces)
+- [Common Contract](/api-reference/apiops-common-contract)

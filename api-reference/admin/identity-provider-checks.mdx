@@ -1,0 +1,421 @@
+---
+title: "Identity Provider Checks"
+description: "Tests the connection of a stored LDAP, database, API or OIDC identity provider, previews the directory a sync would read, explains how one user is resolved, and searches the users and LDAP groups of the source. Nothing is stored or deployed."
+---
+
+## Overview
+
+These calls run the checks of the **Test**, **Preview**, **Explain** and **Search** buttons of the identity provider screens (**Identity > LDAP Providers, Database Providers, API Providers, OIDC Providers**) on a provider that is already saved. The screens send the unsaved form. These calls take only the name of the provider in the path and use the stored record with its stored secrets (read in memory, never returned and never stored again). To create or change a provider, see [LDAP Providers](/api-reference/admin/ldap-providers) and [OIDC Providers](/api-reference/oidc-providers).
+
+| Check | LDAP | Database | API | OIDC |
+|-------|------|----------|-----|------|
+| [Test Connection](#test-connection) | yes | yes | yes | yes |
+| [Preview Directory](#preview-directory) | yes | yes | yes | yes (Keycloak only) |
+| [Explain User](#explain-user) | yes | yes | yes | - |
+| [Search Users](#search-users) | yes | yes | yes | - |
+| [Search LDAP Groups](#search-ldap-groups) | yes | - | - | - |
+
+All paths start with `/apiops/projects/{projectName}`. `{providerType}` is `ldap-providers`, `database-providers`, `api-providers` or `oidc-providers`.
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+### Permissions
+
+| Calls | Who may call |
+|-------|--------------|
+| Test Connection, Preview Directory, Explain User | **IDENTITY** manage in the project, and the system project manager. Under `admin` as `projectName`: the system administrator |
+| Search Users, Search LDAP Groups | **IDENTITY** view or manage in the project, the system project manager and the system administrator. Under `admin`: the system administrator |
+
+Every refusal of the permission is the `404 resourceNotFound` of an unknown project, answered before the provider name or the body is read.
+
+## How the checks behave
+
+- **The provider is found by its exact name** in the project of the path (under `admin`, in the Administration). An unknown name, a provider of another project, and an LDAP or database provider whose stored connection the provider's project may not use all answer `404 resourceNotFound` (`params.project`, and `params.ldapProvider`, `params.databaseProvider`, `params.apiProvider` or `params.oidcProvider` with the name).
+- **The Manager sends the requests itself.** It opens the LDAP or JDBC connection, or sends the HTTP request, from the Manager. No gateway is involved. No record, counter, schedule or deployment is written.
+- **A source that fails is an answer, not an error.** A failing step of a test, a user that is not found, and a directory that cannot be read answer `200 OK` with `success: false` (or a step with status `FAILED`). The error text is masked: no password, no stack lines, at most 500 characters.
+- **The database checks run the provider's stored SQL** on its database, as it is saved (the query is run with `executeQuery`, it is not checked that it is a `SELECT`). What it does there depends on that SQL and the rights of the database user.
+- **An API provider is called only with GET.** A provider whose user list request uses another method answers `400 malformedRequest` (`params.reason = methodNotGet`, `params.parameter = syncUserListHttpMethod`) and no request is sent. The organization list request is always a GET.
+- **Bodies are strict.** Where a call takes no body, send none or `{}`: any field answers `400 unknownField`.
+
+## Test Connection {#test-connection}
+
+Checks, step by step, that the provider can reach and read its source, as the **Test** button does. The LDAP test covers the connection, TLS, bind, root DSE, schema, base DN, user, group and OU search, permissions, membership and paging. The database test covers configuration, connection, query, column contract, account state, organization path, organization list and sample rows (at most 5). The API test covers configuration, DNS, TCP, TLS, the HTTP request, JSON, the user array and item paths, paging, organization path and organization list. The OIDC test covers configuration, discovery, JWKS, the client credentials token and, for a Keycloak provider, the admin token and the user, group and role reads. The client credentials step asks the token endpoint for a token with the stored client secret.
+
+### Endpoints
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/test-connection
+POST /apiops/projects/{projectName}/database-providers/{providerName}/test-connection
+POST /apiops/projects/{projectName}/api-providers/{providerName}/test-connection
+POST /apiops/projects/{projectName}/oidc-providers/{providerName}/test-connection
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the providers of the Administration |
+| providerName | string | Yes | Exact name of the stored provider |
+
+The call takes no body.
+
+### Response (200 OK)
+
+```json
+{
+  "success": false,
+  "steps": [
+    {
+      "step": "TLS_HANDSHAKE",
+      "status": "SUCCESS",
+      "durationMs": 12,
+      "messageKey": "identitySync.test.ldap.tlsOk"
+    },
+    {
+      "step": "BIND",
+      "status": "FAILED",
+      "durationMs": 48,
+      "messageKey": "ldap.error.INVALID_CREDENTIALS",
+      "hintKey": "ldap.error.INVALID_CREDENTIALS.hint",
+      "technicalDetail": "Invalid credentials"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `true` when no step failed. A step that does not apply or is not supported is not a failure |
+| steps | array | The steps, in the order the screen shows them |
+| steps[].step | string | Step identifier. For LDAP: `CONFIG_VALIDATION`, `TCP_CONNECT`, `TLS_HANDSHAKE`, `BIND`, `ROOT_DSE`, `SCHEMA_CHECK`, `BASE_DN`, `USER_SEARCH`, `GROUP_SEARCH`, `PERMISSION_PROBE`, `MEMBERSHIP_PROBE`, `PAGING_SUPPORT`, `USER_BIND_PROBE`, `OU_SEARCH`, `IDENTITY` |
+| steps[].status | string | `SUCCESS`, `FAILED`, `NOT_APPLICABLE` (a step that needs a failed step) or `UNSUPPORTED` (a step a generic OIDC provider cannot run) |
+| steps[].durationMs | integer | Duration of the step in milliseconds |
+| steps[].messageKey | string | The screen's message key of the result |
+| steps[].messageParams | array of string | Values of the message. An empty list when the message has none |
+| steps[].hintKey | string | The screen's hint key ("what to do"). Not present for OIDC |
+| steps[].technicalDetail | string | Masked text of the source's answer, at most 500 characters. Not present for OIDC |
+| steps[].httpStatus | integer | OIDC only: the HTTP status the provider answered |
+| steps[].providerErrorCode | string | OIDC only: the error code the provider answered. The error description is not returned |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | unknownField | The body has a field |
+| 400 | malformedRequest | API provider only: `params.reason = methodNotGet` |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the provider is unknown or not usable |
+
+## Preview Directory {#preview-directory}
+
+Shows what a sync of the provider would read, before the sync is enabled: the first users, groups and organizations of the source and the configuration issues the screen's preview reports. The answer holds directory data (user names, e-mail addresses, DNs).
+
+### Endpoints
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/directory-previews
+POST /apiops/projects/{projectName}/database-providers/{providerName}/directory-previews
+POST /apiops/projects/{projectName}/api-providers/{providerName}/directory-previews
+POST /apiops/projects/{projectName}/oidc-providers/{providerName}/directory-previews
+```
+
+### Path and Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the Administration |
+| providerName | string | Yes | Exact name of the stored provider |
+| limit | integer | No | Rows to read. Default `20`, at most `200`. For an OIDC provider the most is `50` |
+
+The call takes no body.
+
+### Response (200 OK)
+
+The body has `success`, `failure` and `preview`. A source that cannot be read at all answers `success: false` and `failure`, with no `preview`. A partial read is a successful preview whose `issues` say what is missing.
+
+```json
+{
+  "success": true,
+  "preview": {
+    "limit": 20,
+    "effectiveMembershipSource": "GROUP_MEMBER",
+    "users": [
+      {
+        "username": "ada.lovelace",
+        "fullName": "Ada Lovelace",
+        "email": "ada@example.com",
+        "dn": "uid=ada.lovelace,ou=people,dc=example,dc=com",
+        "organizationDn": "cn=engineering,ou=groups,dc=example,dc=com",
+        "rawAttributes": { "department": "Engineering" }
+      }
+    ],
+    "usersHasMore": true,
+    "groups": [
+      {
+        "name": "engineering",
+        "dn": "cn=engineering,ou=groups,dc=example,dc=com",
+        "memberCount": 14
+      }
+    ],
+    "groupsHasMore": false,
+    "ousRead": 3,
+    "memberships": [
+      {
+        "userDn": "uid=ada.lovelace,ou=people,dc=example,dc=com",
+        "groupDns": ["cn=engineering,ou=groups,dc=example,dc=com"]
+      }
+    ],
+    "issues": []
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the source could not be read at all |
+| failure | string | When `success` is `false`: for LDAP and OIDC, the masked text of the error (at most 500 characters) or the issue keys. For a database or API provider, the sentence `The source could not be read: <reason>.` with the classified reason, for example `AUTH_FAILED` or `CONNECTION_REFUSED` |
+| preview | object | The preview. Absent when `success` is `false` |
+
+The `preview` of each provider type:
+
+| Provider | Fields |
+|----------|--------|
+| LDAP | `limit`, `effectiveMembershipSource` (`AUTO`, `USER_ATTRIBUTE`, `GROUP_MEMBER`, `DN_CONTAINMENT` or `OU_AND_GROUP`), `users`, `usersHasMore`, `groups`, `groupsHasMore`, `ousRead`, `memberships`, `issues` |
+| Database, API | `limit`, `users`, `usersHasMore`, `organizations`, `issues` |
+| OIDC | `limit`, `users`, `usersHasMore`, `groups`, `groupsHasMore`, `roles`, `rolesHasMore`, `issues` |
+
+Rows:
+
+| Row | Fields |
+|-----|--------|
+| LDAP user | `username`, `fullName`, `email`, `dn`, `organizationDn` (absent when the user would not be linked), `membershipSource`, `rawAttributes` (only the attributes the provider is set to fetch) |
+| LDAP group | `name`, `dn`, `kind`, `memberCount`, `memberValueForm`. The member values are not returned, only their count |
+| LDAP membership | `userDn`, `groupDns` |
+| Database / API user | `username`, `email`, `fullName`, `externalId`, `enabled`, `organizationPath`, `resolvedOrganizationName` (the organization the sync would use, by name) |
+| Database / API organization | `path`, `name`, `externalId`, `listed`, `userCount` |
+| OIDC user | `username`, `email`, `fullName`, `enabled` |
+| OIDC group | `name`, `path`, `normalizedCode`, `depth` |
+| OIDC role | `name`, `source` |
+| issue (LDAP, database, API) | `code` (`LDAP-I01` and so on), `severity` (`ERROR`, `WARNING` or `INFO`), `messageKey`, `hintKey`, `messageParams`, `quickFix` (`field` and `value`) |
+| issue (OIDC) | `domain` (`USERS`, `GROUPS` or `ROLES`), `messageKey`, `messageParams` |
+
+Secret attributes are never in the answer: the provider's password attribute, `userPassword`, `unicodePwd` and the other password and key attributes. For a database or API provider, only reviewed issue codes are returned; an issue that would name users of another project is left out.
+
+### Notes by provider
+
+- **LDAP**: a provider of the Simple type reads no directory and answers an empty preview.
+- **Database**: only the contract columns are returned. A wrong password, an unreachable host or a failing query answers `success: false`.
+- **API**: only a provider whose user list request is a GET is called. A refused credential, an unreachable host or an answer that is not the configured JSON answers `success: false`.
+- **OIDC**: only a **Keycloak** provider has a directory API. A GENERIC provider answers `400` with `errorKey` `syncRequiresKeycloakVendor`. Users and groups are always read. The roles are read on their own for realm roles and for client roles with a sync client id, and are the groups for the GROUPS role source. The answer is `success: false` when no source the preview must read could be read (the admin token or admin API cannot be reached, or the admin URL, realm, token endpoint, client id or secret is missing).
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | unknownField | The body has a field |
+| 400 | malformedRequest | API provider: `params.reason = methodNotGet` |
+| 400 | syncRequiresKeycloakVendor | OIDC provider of the GENERIC vendor |
+| 400 | syncUrlRequired | API provider without a user list URL |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the provider is unknown or not usable |
+
+## Explain User {#explain-user}
+
+Shows, step by step, how the source returns one user and what a sync would do with it. The LDAP explanation covers the user search, the attributes read, where the groups come from (user attribute, group member, DN containment), the effective groups, whether a Manager login would find a project for the user (a count), the consumer the user is in the project with its active limit assignments (a count), and the account state. No bind is tried (a wrong password could count against the lockout of the account). The database and API explanations match the user by user name, then by e-mail, case-insensitive, within the rows or pages the screen reads, and show its values, the organization path and the organization it resolves to (by name), the account state, the stable id and what the sync would do.
+
+### Endpoints
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/explain
+POST /apiops/projects/{projectName}/database-providers/{providerName}/explain
+POST /apiops/projects/{projectName}/api-providers/{providerName}/explain
+```
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| username | string | Yes | The user name (or e-mail) to explain, as the source holds it |
+
+```json
+{
+  "username": "ada.lovelace"
+}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "username": "ada.lovelace",
+  "found": true,
+  "distinguishedName": "uid=ada.lovelace,ou=people,dc=example,dc=com",
+  "effectiveMembershipSource": "GROUP_MEMBER",
+  "steps": [
+    {
+      "order": 1,
+      "step": "USER_SEARCH",
+      "status": "SUCCESS",
+      "values": ["uid=ada.lovelace,ou=people,dc=example,dc=com"]
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| username | string | The user name that was explained |
+| found | boolean | `true` when the source returned the user |
+| distinguishedName | string | LDAP only: the DN of the user |
+| effectiveMembershipSource | string | LDAP only: the membership source the provider resolved |
+| steps | array | The steps, in the order the screen shows them |
+| steps[].order | integer | Position of the step |
+| steps[].step | string | Step identifier. LDAP: `USER_SEARCH`, `RAW_ATTRIBUTES`, `SOURCE_USER_ATTRIBUTE`, `SOURCE_GROUP_MEMBER`, `SOURCE_DN_CONTAINMENT`, `EFFECTIVE_RESOLUTION`, `MANAGER_LOGIN_SIMULATION`, `API_CONSUMER_SIMULATION`, `ACCOUNT_STATE` and `MANAGER_PROJECT_TEAMS` |
+| steps[].status | string | For LDAP: `SUCCESS`, `WARNING`, `FAILURE` or `NOT_APPLICABLE` |
+| steps[].messageKey | string | The screen's message key |
+| steps[].messageParams | array of string | Values of the message |
+| steps[].detail | string | Masked free text |
+| steps[].values | array of string | The findings of the step |
+
+Secret attributes are never in the answer. For LDAP, the names of the projects a Manager login would find are not returned (only the count), and the organization ids of the consumer step are replaced. For database and API, the values of the organization and final steps are left out because they are internal ids.
+
+A user that is not found, or a source that cannot be reached, is a row of the answer, not an error.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `username` is blank (`params.reason = required`, `params.parameter = username`); API provider: `params.reason = methodNotGet` |
+| 400 | syncUrlRequired | API provider without a user list URL |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the provider is unknown or not usable |
+
+## Search Users {#search-users}
+
+Finds the users of the source, for example to match a consumer to a source user. The query is matched case-insensitively against the user name, e-mail and full name. An empty query returns every user up to the limit. The source is read page by page until the limit is reached, so a rare name can mean a full scan.
+
+### Endpoints
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/users/search
+POST /apiops/projects/{projectName}/database-providers/{providerName}/users/search
+POST /apiops/projects/{projectName}/api-providers/{providerName}/users/search
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| limit | integer | No | Rows to return. Default `20`, at most `200` |
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| query | string | No | Text to look for, case-insensitive. Empty returns every user up to the limit |
+
+```json
+{
+  "query": "ada"
+}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "users": [
+    {
+      "username": "ada.lovelace",
+      "email": "ada@example.com",
+      "fullName": "Ada Lovelace",
+      "ldapDn": "uid=ada.lovelace,ou=people,dc=example,dc=com",
+      "enabled": true
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the source could not be read |
+| failure | string | When `success` is `false`: the masked text of the error or the classified reason |
+| users | array | The users found. A provider without user settings or a connection answers an empty list |
+| users[].username | string | User name |
+| users[].email | string | E-mail address |
+| users[].fullName | string | Full name |
+| users[].ldapDn | string | LDAP only: the DN of the user |
+| users[].organizationPath | string | Database and API: the organization path the source reports |
+| users[].enabled | boolean | Account state at the source. Absent when the source does not report it |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | API provider: `params.reason = methodNotGet` |
+| 400 | syncUrlRequired | API provider without a user list URL |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the provider is unknown or not usable |
+
+## Search LDAP Groups {#search-ldap-groups}
+
+Finds the groups of the directory of an LDAP provider by name or DN, for example to link an organization to a directory node. The query is matched case-insensitively against the name and the DN. An empty query returns every group up to the limit.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/org-units/search
+```
+
+### Query Parameters and Body
+
+The same as [Search Users](#search-users): `limit` in the query and an optional `query` in the body.
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "orgUnits": [
+    {
+      "name": "engineering",
+      "dn": "cn=engineering,ou=groups,dc=example,dc=com",
+      "sourceType": "LDAP_GROUP"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the directory could not be read |
+| failure | string | When `success` is `false`: the masked text of the error |
+| orgUnits | array | The groups found. A provider without a stored connection answers an empty list |
+| orgUnits[].name | string | Name of the group |
+| orgUnits[].dn | string | DN of the group |
+| orgUnits[].sourceType | string | `LDAP_GROUP` |
+
+## cURL Example
+
+```bash
+curl -X POST \
+  "https://demo.apinizer.com/apiops/projects/MyProject/ldap-providers/corp-directory/explain" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "username": "ada.lovelace" }'
+```
+
+## Related Documentation
+
+- [LDAP Providers](/api-reference/admin/ldap-providers) - Create, read, change and delete an LDAP provider
+- [LDAP Connection Checks](/api-reference/admin/ldap-connection-checks) - Health, root DSE and connection test of a stored LDAP connection
+- [OIDC Providers](/api-reference/oidc-providers) - Manage OIDC providers
+- [Identity Sync Runs](/api-reference/identity-sync-runs) - Run and follow a sync
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys

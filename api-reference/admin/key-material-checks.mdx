@@ -1,0 +1,442 @@
+---
+title: "Keys & Secrets Checks"
+description: "Previews what an update of a certificate, key store, key or JWK would change, reads the certificate a server presents, and reads the stored content of a key store: its entries, one alias, a password test and a summary of every environment."
+---
+
+## Overview
+
+These calls support the [Keys & Secrets API](/api-reference/keys-secrets). They change nothing: the previews show the effect of an update before you send it, and the key store reads open the stored file on the Manager and answer only public information.
+
+| Call | Path |
+|------|------|
+| [Preview Certificate Change](#preview-certificate-change) | `POST /apiops/projects/{projectName}/certificates/{certificateName}/change-preview` |
+| [Preview Key Store Change](#preview-keystore-change) | `POST /apiops/projects/{projectName}/keystores/{keystoreName}/change-preview` |
+| [Preview Key Change](#preview-key-change) | `POST /apiops/projects/{projectName}/keys/{keyName}/change-preview` |
+| [Preview JWK Change](#preview-jwk-change) | `POST /apiops/projects/{projectName}/jwks/{jwkName}/change-preview` |
+| [Parse Certificate from URL](#parse-certificate-from-url) | `POST /apiops/projects/{projectName}/certificates/parse-from-url` |
+| [List Key Store Entries](#get-keystore-content) | `GET /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/content` |
+| [Get Key Store Alias](#get-keystore-alias) | `GET /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/alias-detail` |
+| [Test Key Store](#test-keystore) | `POST /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/test` |
+| [Get Key Store Summary](#get-keystore-summary) | `GET /apiops/projects/{projectName}/keystores/{keystoreName}/content-summary` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Who may call |
+|-------|--------------|
+| The four previews and Parse Certificate from URL | The rule of the update: **SECRETS** manage in the project. For the Administration records (`admin` as `projectName`, or a project path that names one) the system administrator |
+| List Entries, Get Alias, Test | The system administrator, the system project manager, or **SECRETS** view or manage in the project of the key store. Under `admin` the system administrator |
+| Get Summary | The system administrator, the system analyzer, the system project manager, or **SECRETS** view or manage in the project of the key store. Under `admin` the system administrator and the system analyzer |
+
+Anyone else answers `404 resourceNotFound`, as for an unknown project, before the body or the name is read. A key store, certificate, key or JWK of the Administration is found through a project path only by the system administrator.
+
+## Change previews {#change-previews}
+
+A preview takes the body of the update call of the record and answers which fields the update would change. The update's rules apply: an environment is given by name, and a field the body leaves out keeps the stored value. Nothing is stored, deleted, deployed or sent.
+
+| Preview | Body |
+|---------|------|
+| [Certificate](#preview-certificate-change) | The form of [Update Certificate](/api-reference/keys-secrets/crud/update-certificate) (`multipart/form-data`) |
+| [Key store](#preview-keystore-change) | The body of [Update Keystore](/api-reference/keys-secrets/crud/update-keystore) |
+| [Key](#preview-key-change) | The body of [Update Key](/api-reference/keys-secrets/crud/update-key) |
+| [JWK](#preview-jwk-change) | The body of [Update JWK](/api-reference/keys-secrets/crud/update-jwk) |
+
+The JSON bodies also accept the answer of the `GET` call of the record, as the update does (see [Unknown fields in a request body](/api-reference/apiops-common-contract#unknown-fields)).
+
+### Response (200 OK)
+
+All four previews answer the same shape.
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "keyStoreEnvironmentList/production/password",
+      "label": "Password",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "masked": true
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the update would save the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the fields of the record |
+| changes[].section | string | Group of the change. Absent when the record has no groups |
+| changes[].path | string | Where the change is, as slash-separated field names. A list element is given by its key, an environment by its name, for example `keyStoreEnvironmentList/production/password` |
+| changes[].label | string | Readable field name |
+| changes[].kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| changes[].valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| changes[].before | string | The stored value. Absent when there is none, when it is masked, or when it names a record the caller may not see |
+| changes[].after | string | The value the update stores. Absent as for `before` |
+| changes[].masked | boolean | `true` when the value is a secret (a password, key material, a file). It changed, and no value is returned |
+
+An environment is named in the `path`. No internal identifier is returned.
+
+### Errors of the previews
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The body is missing (`params.parameter = body`, `params.reason = required`), or the update would refuse it before its save (for example an unknown environment or a name in use), with the `params.parameter` and `params.reason` of the refusal |
+| 400 | unknownField | The JSON body has a field the call does not know |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the record is unknown (`params.certificate`, `params.keystore`, `params.key` or `params.jwk` carries the name). The update also refuses a system administrator who is not a member of the project with `400`; the preview answers `404` |
+
+:::note A 200 preview is not a promise
+
+The checks that the save makes on the key store file and on the key material are not run in the preview, so the update can still refuse a body the preview accepted. The previews of a certificate, key store and key do not list the JWKs made from the record: the `jwkUpdateAction` of the update decides what happens to them.
+
+:::
+
+## Preview Certificate Change {#preview-certificate-change}
+
+Shows which settings [Update Certificate](/api-reference/keys-secrets/crud/update-certificate) would change. The update replaces the stored certificate with one built from the file, so a setting the stored record has and the new one has not is listed as removed. The certificate content and its files are listed with `masked: true` and no value. The alias check leaves out the stored certificate, as the update does.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/certificates/{certificateName}/change-preview
+```
+
+### Request
+
+`Content-Type: multipart/form-data`, with the parameters of the update:
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| alias | string | Yes | Alias of the certificate |
+| certificateDescription | string | Yes | Description. May be empty |
+| environmentList | string | Yes | Comma separated environment names |
+| pemEncodedFile | file | Yes | The PEM encoded certificate file |
+
+A request the update refuses (a missing parameter, an unknown environment, an alias in use, or a file that is not a PEM encoded X.509 certificate) answers `400 malformedRequest` with the parameter and the reason of the refusal (for example `aliasInUse` or `notPemCertificate`).
+
+## Preview Key Store Change {#preview-keystore-change}
+
+Shows which settings [Update Keystore](/api-reference/keys-secrets/crud/update-keystore) would change. An environment sent without a file or a password keeps the stored file or password. The key store file and the password are listed with `masked: true` and no value; neither the stored nor the new value is returned.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/keystores/{keystoreName}/change-preview
+```
+
+### Request
+
+The body of Update Keystore (`Content-Type: application/json`).
+
+## Preview Key Change {#preview-key-change}
+
+Shows which settings [Update Key](/api-reference/keys-secrets/crud/update-key) would change. An environment sent without content keeps the stored key material, and content sent Base64-encoded is read as the update reads it. The key material is listed with `masked: true` and no value. The update's refusals that are made before its save (an unknown environment, a name in use, key content that is not PEM, a secret key without an algorithm) answer `400 malformedRequest`.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/keys/{keyName}/change-preview
+```
+
+### Request
+
+The body of Update Key (`Content-Type: application/json`).
+
+## Preview JWK Change {#preview-jwk-change}
+
+Shows which settings [Update JWK](/api-reference/keys-secrets/crud/update-jwk) would change. A JWK made from a source (a certificate, a key store, a key or a URL) is detached from it by the update, and the preview lists that too, with the source named (a source the caller may not see has no value). The key material is never returned: a change of it is listed with `masked: true`.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/jwks/{jwkName}/change-preview
+```
+
+### Request
+
+The body of Update JWK (`Content-Type: application/json`). A body the update refuses before its save (a name in use) answers `400 malformedRequest`.
+
+## Parse Certificate from URL {#parse-certificate-from-url}
+
+Reads the certificate that an `https://` or `ldaps://` server presents, before you add it as a certificate: its name, subject, SHA-1 thumbprint and validity dates. There is no content and no key. The Manager connects to the address (the port of the scheme when none is given) and reads the first certificate of the TLS handshake. It does not check trust. Nothing is saved, and the address is reached from the Manager.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/certificates/parse-from-url
+```
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| url | string | Yes | An `https://` or `ldaps://` address |
+
+```json
+{
+  "url": "https://api.example.com"
+}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "certificateName": "api.example.com",
+  "subjectDn": "CN=api.example.com",
+  "sha1Thumbprint": "9F:2C:51:7B:3D:A0:44:1E:68:0B:C7:92:5A:E1:34:D8:6F:10:AB:77",
+  "startDate": "2026-11-01T00:00:00Z",
+  "endDate": "2027-11-01T23:59:59Z"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the certificate could not be read |
+| reason | string | `success: false` only: `timeout` (the server did not answer in time), `unreachable` (it cannot be reached) or `invalidCertificate` (a handshake or certificate that cannot be read) |
+| certificateName | string | Name of the certificate |
+| subjectDn | string | Subject of the certificate |
+| sha1Thumbprint | string | SHA-1 thumbprint |
+| startDate | string | Start of validity, ISO-8601 UTC |
+| endDate | string | End of validity, ISO-8601 UTC |
+
+No answer carries the error text.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `url` is missing (`params.reason = required`), or is not an `https://` or `ldaps://` address with a host (`params.reason = httpsOrLdapsAddressRequired`) |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller |
+
+## Key store content reads {#keystore-reads}
+
+The next four calls (List Entries, Get Alias, Test and Get Summary) read the stored file of a key store on the Manager with the stored password, as the Key Store screen does. Neither the file nor the password is returned, and no private key, secret key or internal identifier is returned either. Nothing is stored, deployed or sent.
+
+- The key store name must match exactly (case-sensitive). The environment is named by its name among the environments of the key store.
+- An unknown key store or environment answers `404 resourceNotFound` (`params.keystore`, or `params.alias`). Two key stores of one name in the project, or two environments of one name, answer `400 malformedRequest` with `params.reason = ambiguousName`.
+- An environment with no stored file or no stored password answers `400 malformedRequest` with `params.reason = storedKeyStoreNotFound`. This applies to List Entries, Get Alias and Test. Get Summary lists such an environment as a row.
+- A stored file that the stored password does not open answers `400 malformedRequest` with `params.reason = storedKeyStoreUnreadable` and `failure` `WRONG_PASSWORD` or `INVALID_FORMAT`. This applies to List Entries and Get Alias. Test and Get Summary answer it as a result.
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the key stores of the Administration |
+| keystoreName | string | Yes | Exact name of the stored key store |
+| environmentName | string | Yes | Name of an environment of the key store (not for Get Summary) |
+
+## List Key Store Entries {#get-keystore-content}
+
+Lists the entries (aliases) that the stored file of a key store holds in one environment, for example before you choose an alias for a policy, a connection or a JWK.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/content
+```
+
+### Response (200 OK)
+
+```json
+{
+  "keystoreName": "gateway-tls",
+  "environmentName": "production",
+  "keyStoreType": "PKCS12",
+  "aliasCount": 1,
+  "aliases": [
+    {
+      "alias": "gateway",
+      "entryType": "KEY",
+      "hasPrivateKey": true,
+      "subjectDN": "CN=gateway.example.com",
+      "issuerDN": "CN=Example Issuing CA",
+      "notBefore": "2026-11-01T00:00:00Z",
+      "notAfter": "2027-11-01T23:59:59Z",
+      "keyAlgorithm": "RSA",
+      "chainLength": 2
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| keystoreName | string | Name of the key store |
+| environmentName | string | Environment whose stored file was read |
+| keyStoreType | string | Type of the stored file: `JKS` or `PKCS12` |
+| aliasCount | integer | Number of entries |
+| aliases | array | The entries |
+| aliases[].alias | string | Alias of the entry |
+| aliases[].entryType | string | `KEY` (a private or secret key, with its certificate chain when it has one) or `CERTIFICATE` (a trusted certificate) |
+| aliases[].hasPrivateKey | boolean | `true` for a key entry. The key itself is never returned |
+| aliases[].subjectDN | string | Subject of the first certificate of the entry |
+| aliases[].issuerDN | string | Issuer of that certificate |
+| aliases[].notBefore | string | Start of validity, ISO-8601 UTC |
+| aliases[].notAfter | string | End of validity, ISO-8601 UTC |
+| aliases[].keyAlgorithm | string | Algorithm of the public key |
+| aliases[].chainLength | integer | Number of certificates in the chain of the entry |
+
+## Get Key Store Alias {#get-keystore-alias}
+
+Reads one entry of the stored file, for example to check the certificate chain and the validity of the alias a policy or a connection uses.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/alias-detail?alias={alias}
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| alias | string | Yes | Exact alias of the entry. A missing alias answers `400 malformedRequest` (`params.parameter = alias`, `params.reason = required`). An alias the file does not hold answers `404 resourceNotFound` |
+
+### Response (200 OK)
+
+```json
+{
+  "keystoreName": "gateway-tls",
+  "environmentName": "production",
+  "alias": "gateway",
+  "entryType": "KEY",
+  "hasPrivateKey": true,
+  "chain": [
+    {
+      "subjectDN": "CN=gateway.example.com",
+      "issuerDN": "CN=Example Issuing CA",
+      "serialNumber": "3a9f01c2",
+      "version": 3,
+      "sigAlgName": "SHA256withRSA",
+      "notBefore": "2026-11-01T00:00:00Z",
+      "notAfter": "2027-11-01T23:59:59Z",
+      "publicKeyAlgorithm": "RSA",
+      "keySize": 2048,
+      "sha1Fingerprint": "9F:2C:51:7B:3D:A0:44:1E:68:0B:C7:92:5A:E1:34:D8:6F:10:AB:77",
+      "sha256Fingerprint": "4B:0E:9D:...:C2",
+      "subjectAlternativeNames": ["gateway.example.com"],
+      "pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| keystoreName, environmentName | string | As in [List Key Store Entries](#get-keystore-content) |
+| alias | string | The alias |
+| entryType | string | `KEY` or `CERTIFICATE` |
+| hasPrivateKey | boolean | `true` for a key entry. The key itself is never returned |
+| chain | array | The certificate chain of the alias, leaf first. Empty for a secret key |
+| chain[].subjectDN, issuerDN | string | Subject and issuer |
+| chain[].serialNumber | string | Serial number, hexadecimal |
+| chain[].version | integer | X.509 version |
+| chain[].sigAlgName | string | Signature algorithm |
+| chain[].notBefore, notAfter | string | Validity, ISO-8601 UTC |
+| chain[].publicKeyAlgorithm | string | Algorithm of the public key |
+| chain[].keySize | integer | Size of the public key in bits. `0` when it is not known |
+| chain[].sha1Fingerprint, sha256Fingerprint | string | Fingerprints |
+| chain[].subjectAlternativeNames | array of string | Subject alternative names |
+| chain[].pem | string | The certificate in PEM (a certificate is public) |
+
+## Test Key Store {#test-keystore}
+
+Checks that the stored password opens the stored file in one environment, for example after the file or the password was changed. Only the stored file and the stored password are tested, as the Key Store screen's test of a saved key store does. A file or a password in the request is not accepted: send no body or `{}`, and a body with any field answers `400 unknownField`.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/keystores/{keystoreName}/environments/{environmentName}/test
+```
+
+### Response (200 OK)
+
+```json
+{
+  "keystoreName": "gateway-tls",
+  "environmentName": "production",
+  "success": false,
+  "failure": "WRONG_PASSWORD"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| keystoreName | string | Name of the key store |
+| environmentName | string | Environment whose stored file was opened |
+| success | boolean | `true` when the stored password opens the stored file |
+| failure | string | Only when `success` is `false`: `WRONG_PASSWORD` (the file is a key store, the stored password does not open it) or `INVALID_FORMAT` (not a key store of the stored type) |
+
+## Get Key Store Summary {#get-keystore-summary}
+
+Shows, for every environment of a key store at once, whether its stored file opens and which entries it holds, as the Key Store list does. Use it, for example, to find an environment whose file expires soon or does not open. A file that does not open is a row, not an error. An environment that no longer exists is not listed.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/keystores/{keystoreName}/content-summary
+```
+
+### Response (200 OK)
+
+```json
+{
+  "keystoreName": "gateway-tls",
+  "environments": [
+    {
+      "environmentName": "production",
+      "status": "OK",
+      "entryCount": 1,
+      "entries": [
+        {
+          "alias": "gateway",
+          "entryType": "KEY",
+          "hasPrivateKey": true,
+          "subjectDN": "CN=gateway.example.com",
+          "notAfter": "2027-11-01T23:59:59Z"
+        }
+      ]
+    },
+    {
+      "environmentName": "test",
+      "status": "ERROR",
+      "failure": "WRONG_PASSWORD",
+      "entryCount": 0
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| keystoreName | string | Name of the key store |
+| environments | array | One row per environment of the key store |
+| environments[].environmentName | string | Environment of the stored file |
+| environments[].status | string | `OK` (entries read), `NO_FILE` (no file stored), `PASSWORD_VARIABLE` (the password is a variable the gateway resolves, so the Manager does not open the file) or `ERROR` |
+| environments[].failure | string | `ERROR` only: `WRONG_PASSWORD` or `INVALID_FORMAT` |
+| environments[].entryCount | integer | Number of entries. `0` unless the status is `OK` |
+| environments[].entries | array | The entries, with the fields of [List Key Store Entries](#get-keystore-content). `OK` only |
+
+## cURL Example
+
+```bash
+curl -X GET \
+  "https://demo.apinizer.com/apiops/projects/MyProject/keystores/gateway-tls/environments/production/alias-detail?alias=gateway" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+## Related Documentation
+
+- [Keys & Secrets API](/api-reference/keys-secrets) - Create, change and export certificates, key stores, keys and JWKs
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys

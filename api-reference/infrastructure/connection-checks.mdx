@@ -1,0 +1,212 @@
+---
+title: "Connection Checks"
+description: "Tests a stored DB, LDAP, FTP, Elasticsearch or External Vault connection from an environment, and previews what an update of a connection would change before you send it."
+---
+
+## Overview
+
+Two calls on a connection that only check and write nothing:
+
+| Call | Path |
+|------|------|
+| [Test Connection](#test-connection) | `POST /apiops/projects/{projectName}/connections/{connectionName}/test-connection/` |
+| [Preview Connection Change](#preview-connection-change) | `POST /apiops/projects/{projectName}/connections/{connectionName}/change-preview/` |
+
+The connection itself is created, read, updated and deleted with the [Connections API](/api-reference/connections). The checks of an Elasticsearch connection's cluster are on [Elasticsearch Monitor](/api-reference/infrastructure/elasticsearch-monitor).
+
+Both calls require a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+## Test Connection {#test-connection}
+
+Checks that a stored connection works from an environment, with its stored settings and secrets, as the **Test** button of its screen does. The Manager opens a connection from every gateway pod of the environment to the target and sends no data. Nothing is stored or deployed.
+
+Only the connection types whose test sends nothing can be tested: Database, LDAP, FTP, Elasticsearch and External Vault. The test of a Kafka, Email or Webhook connection sends a message, so those types are refused.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/connections/{connectionName}/test-connection/?environmentName={environmentName}
+```
+
+The call has no request body.
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for a connection of the Administration |
+| connectionName | string | Yes | Exact name of the connection |
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | Yes | Name of the environment to test from. A blank value answers `400 malformedRequest` with `params.parameter = environmentName` |
+| type | string | No | Asset type code of the connection, needed only when two of the testable types share the name: `connection-pool-def-db`, `connection-pool-def-ldap`, `connection-config-ftp`, `connection-config-elasticsearch` or `connection-config-external-vault` |
+
+### Response (200 OK)
+
+The call answers `200 OK` whenever the request itself is valid. The outcome of the test is in `success` and `results`: a connection that cannot reach its target is `success: false` with the reason in `detail`, not an HTTP error.
+
+```json
+{
+  "environmentName": "production",
+  "success": true,
+  "responseTimeMs": 182,
+  "results": [
+    { "success": true, "detail": "Connection successful" },
+    { "success": true, "detail": "Connection successful" }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| environmentName | string | The environment the test ran in |
+| success | boolean | `true` when every answer succeeded |
+| responseTimeMs | integer | Duration of the test in milliseconds |
+| results | array | One row per gateway pod that answered. Pod names and pod addresses are not returned |
+| results[].success | boolean | Whether this pod could connect |
+| results[].detail | string | The message of the worker, as the screen shows it |
+
+:::warning
+
+A `detail` is the message of the worker and can name an internal address: a worker address, a pod IP or the host of the target. Stack frames are removed, the text is cut at 1000 characters, and no internal identifier is shown. Do not forward it to untrusted readers. The rows come in the order the pods answered.
+
+:::
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = environmentName`: the environment name is missing or blank |
+| 400 | malformedRequest | `params.parameter = type`, with `params.value` and `params.supported`: the type is not one of the testable types, or `connectionName` is a connection of an untestable type (`params.value` is its type code) |
+| 400 | malformedRequest | `params.parameter = connectionName`, `params.reason = ambiguousName`: two testable connections have the name. Send `type` |
+| 400 | malformedRequest | `params.parameter = environmentName`, `params.reason = ambiguousName`: two environments have the name, ignoring case |
+| 404 | resourceNotFound | No permission, or the project or the connection is unknown (`params.connection`), or the environment is unknown or may not be used by the project of the connection (`params.environment`) |
+
+### Permissions
+
+- **CONNECTIONS** manage in the project, the system project manager, or the system administrator. With `admin` as `projectName`, the system administrator.
+- For an FTP connection the rule is the screen's: **CONNECTIONS** manage in the project, or the system project manager. A system administrator who is not a member of the project does not find the connection (`404`).
+- For an External Vault connection, the key store and the trust store of its mTLS settings must be usable from the project of the vault; otherwise the connection is answered as unknown (`404`).
+
+## Preview Connection Change {#preview-connection-change}
+
+Shows which settings the update of a connection would change, before you send it. Call it before [Update Connection](/api-reference/connections/crud/update-connection), with the same body. Nothing is stored, deployed or sent, and no DNS lookup is made.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/connections/{connectionName}/change-preview/
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for a connection of the Administration |
+| connectionName | string | Yes | Exact name of the stored connection |
+
+### Request Body
+
+The body of [Update Connection](/api-reference/connections/crud/update-connection): the connection with its `type`, read the same way. A body that is missing answers `400 malformedRequest` with `params.parameter = body` and `params.reason = required`.
+
+- A reference (a key store, a trust store, a certificate) is given by name.
+- A secret field (a password, a passphrase, an API key, a certificate or key store file) that is **absent** from the body keeps the stored value and is not listed. A secret sent **empty** is cleared and listed as removed.
+- A secret change is listed with `masked` set to `true` and no value. Neither the stored nor the new secret is returned.
+
+```json
+{
+  "type": "email",
+  "name": "corporate-smtp",
+  "host": "smtp.example.com",
+  "port": 587,
+  "enableStartTls": true,
+  "auth": true,
+  "username": "notifier@example.com",
+  "password": "new-secret"
+}
+```
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "section": "General",
+      "path": "port",
+      "label": "Port",
+      "kind": "CHANGED",
+      "valueType": "NUMBER",
+      "before": "25",
+      "after": "587",
+      "masked": false
+    },
+    {
+      "path": "password",
+      "label": "Password",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "masked": true
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the update would save the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the record's fields |
+
+Each item of `changes`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| section | string | The group the change belongs to. Absent when the record has no groups |
+| path | string | Where the change is: field names, and a list element by its key (an environment by its name), for example `keyStoreEnvironmentList/prod/alias` |
+| label | string | Readable field name |
+| kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| before | string | The stored value. Absent when there is none, when the value is a secret, or when it names a record the caller may not see |
+| after | string | The value the update would store. Absent in the same cases |
+| masked | boolean | `true` for a secret. The secret changes, and no value is returned |
+
+No internal identifier reaches the answer: a reference is shown by the name of the record, and one that has no name the caller may see is shown as `unknown` in a path or left out of a value.
+
+The settings that the save sets itself are listed as the save would store them: an LDAP pool keeps its stored diagnostic mode, and a MongoDB pool takes its database name from its JDBC URL (for a `mongodb+srv` address, from its path).
+
+:::note A 200 preview is not a promise
+
+The checks that the save itself runs on the settings, for example the Elasticsearch timeout bounds or the database log table names, are not run here, so the update can still refuse a body that was previewed. A MongoDB URL that cannot be read (missing, malformed or with an unsupported option) is listed as sent, and the update fails on it. For a `mongodb+srv` address the update reads the DNS record of the address and fails when it cannot; the preview does not read it.
+
+:::
+
+### Errors
+
+The preview answers the refusals that [Update Connection](/api-reference/connections/crud/update-connection) makes before its save.
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | The body is missing (`params.parameter = body`, `params.reason = required`), or breaks a rule of the update: the `type` is not supported (`params.reason = unsupported`), a reference names no record the connection may use, the new name is in use (`params.reason = nameInUse`), a new name that a path cannot carry (`params.reason = invalidName`), or a syslog setting is out of bounds. `params.parameter` and `params.reason` name the refusal |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | No permission, or the project or the connection is unknown (`params.connection`) |
+
+### Permissions
+
+- The permission of the update: **CONNECTIONS** manage in the project. With `admin` as `projectName`, the system administrator.
+- The permission is checked before the body is read. A system administrator who is not a member of the project is refused with `404` here, while the update refuses that user with `400`.
+
+## Related Documentation
+
+- [Connections API](/api-reference/connections) - Connection types and CRUD
+- [Elasticsearch Monitor](/api-reference/infrastructure/elasticsearch-monitor) - Cluster checks of an Elasticsearch connection
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope, error keys

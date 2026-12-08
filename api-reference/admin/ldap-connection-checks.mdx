@@ -1,0 +1,285 @@
+---
+title: "LDAP Connection Checks"
+description: "Reads the last health probe of a stored LDAP connection, tests it step by step, reads the root DSE of its directory, and turns its Diagnostic Mode on or off."
+---
+
+## Overview
+
+These calls run the checks of the LDAP connection screen (**Connections > LDAP**) on a connection that is already saved. A connection is addressed by its exact name. The screen's root DSE and step-by-step test take the unsaved form as their body; these calls take no body and run on the stored record, from the Manager, with the stored address, bind DN and password. The variables in them take their value from the API Manager environment. No address given by the caller is ever connected to.
+
+| Call | Path |
+|------|------|
+| [Get LDAP Health](#get-ldap-health) | `GET /apiops/projects/{projectName}/connections/{connectionName}/ldap-health` |
+| [Test LDAP Connection](#test-ldap-connection) | `POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-connection-tests` |
+| [Read Root DSE](#read-root-dse) | `POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-root-dse` |
+| [Turn Diagnostic Mode On](#diagnostic-mode-on) | `POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-diagnostic-mode` |
+| [Turn Diagnostic Mode Off](#diagnostic-mode-off) | `DELETE /apiops/projects/{projectName}/connections/{connectionName}/ldap-diagnostic-mode` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Who may call |
+|-------|--------------|
+| Get LDAP Health | **CONNECTIONS** view in the project, the system project manager or the system administrator |
+| The other four calls | **CONNECTIONS** manage in the project, the system project manager or the system administrator |
+
+Under `admin` as `projectName` (the connections of the Administration) only the system administrator may call. Anyone else answers `404 resourceNotFound`, as for an unknown project, before the connection name or the body is read.
+
+## The connection {#connection}
+
+The connection is the LDAP connection of that exact name in the project of the path. An unknown name, a connection of another type and a connection of another project are the same `404 resourceNotFound` (`params.project` and `params.connection`). Two LDAP connections of the name answer `400 malformedRequest` with `params.reason = ambiguousName`.
+
+## Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the connections of the Administration |
+| connectionName | string | Yes | Exact name of the stored LDAP connection |
+
+## Get LDAP Health {#get-ldap-health}
+
+Reads whether the connection was reachable at its last health probe, as the badge of the LDAP connection list shows it. The Manager probes every enabled connection every 5 minutes (a bind and a base search). This call reads the last result and calls no directory.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/connections/{connectionName}/ldap-health
+```
+
+### Response (200 OK)
+
+```json
+{
+  "connectionName": "corp-ldap",
+  "status": "DOWN",
+  "lastProbeAt": "2027-01-12T09:55:00Z",
+  "latencyMs": 5003,
+  "errorCode": "TIMEOUT",
+  "errorMessageKey": "ldap.error.TIMEOUT"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| connectionName | string | Name of the connection |
+| status | string | `UP`, `DOWN` or `UNKNOWN` |
+| lastProbeAt | string | When the connection was probed, ISO-8601 UTC. Absent when there is no observation |
+| latencyMs | integer | How long the probe took in milliseconds |
+| errorCode | string | `DOWN` only: the classified reason, for example `CONNECTION_REFUSED`, `TIMEOUT` or `INVALID_CREDENTIALS` |
+| errorMessageKey | string | The screen's message key of the status: `ldap.error.` followed by the error code, or the reason the connection was not probed |
+
+`UNKNOWN` with no `lastProbeAt` means no observation: the connection is disabled, or the Manager has not probed it since it started. `UNKNOWN` with a message key means a connection the probe cannot reach without an environment (a variable in its address, base DN, bind DN or password) or without an address. The observation is the answering Manager's own and is kept in memory.
+
+## Test LDAP Connection {#test-ldap-connection}
+
+Shows where an LDAP connection breaks, as the step-by-step test of the screen does: configuration, TCP connect, TLS handshake, bind, root DSE, schema and base DN, one row each. A failing step is a row, not an error. The answer is always `200 OK`, with `success: false` when a step failed. A step that needs a failed step is `NOT_APPLICABLE`.
+
+For the longer test of an identity provider (user, group and membership steps) use [Test Connection](/api-reference/admin/identity-provider-checks#test-connection).
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-connection-tests
+```
+
+The call takes no body (see [Body](#body)).
+
+### Response (200 OK)
+
+```json
+{
+  "success": false,
+  "steps": [
+    {
+      "step": "TCP_CONNECT",
+      "status": "SUCCESS",
+      "durationMs": 9
+    },
+    {
+      "step": "TLS_HANDSHAKE",
+      "status": "SUCCESS",
+      "durationMs": 31,
+      "messageKey": "identitySync.test.ldap.tlsOk"
+    },
+    {
+      "step": "BIND",
+      "status": "FAILED",
+      "durationMs": 40,
+      "messageKey": "ldap.error.INVALID_CREDENTIALS",
+      "hintKey": "ldap.error.INVALID_CREDENTIALS.hint"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `true` when no step failed |
+| steps | array | One row per step |
+| steps[].step | string | Step identifier, for example `CONFIG_VALIDATION`, `TCP_CONNECT`, `TLS_HANDSHAKE`, `BIND`, `ROOT_DSE`, `SCHEMA_CHECK`, `BASE_DN` |
+| steps[].status | string | `SUCCESS`, `FAILED`, `NOT_APPLICABLE` or `UNSUPPORTED` |
+| steps[].durationMs | integer | Duration of the step in milliseconds |
+| steps[].messageKey | string | The screen's message key. A failed step names a fixed reason, for example `ldap.error.INVALID_CREDENTIALS` |
+| steps[].messageParams | array of string | Values of the message. They are given only for the TLS mode, the root DSE (vendor and context count) and the schema (counts). The address, the bind DN and the base DN are never in the answer |
+| steps[].hintKey | string | The screen's hint key |
+
+The directory's own text is not in the answer.
+
+## Read Root DSE {#read-root-dse}
+
+Reads what the directory of a connection declares about itself, as the **Detect** button of the screen does: the detected product, the vendor name and version, the naming contexts (the real tree roots, a base DN suggestion), the default naming context, paged results support, and the supported controls and capabilities.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-root-dse
+```
+
+The call takes no body (see [Body](#body)).
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "detectedVendor": "OPENLDAP",
+  "vendorName": "OpenLDAP",
+  "vendorVersion": "2.6",
+  "namingContexts": ["dc=example,dc=com"],
+  "defaultNamingContext": "dc=example,dc=com",
+  "pagedResultsSupported": true,
+  "anonymousReadDenied": false,
+  "supportedControls": ["1.2.840.113556.1.4.319"],
+  "supportedCapabilities": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the connection could not be opened or bound |
+| failure | string | `success: false` only: the classified reason, for example `CONNECTION_REFUSED`, `TIMEOUT`, `INVALID_CREDENTIALS` or `TLS_UNTRUSTED_CHAIN` |
+| messageKey | string | `success: false` only: the screen's message key of the reason |
+| hintKey | string | `success: false` only: the screen's hint key |
+| detectedVendor | string | The detected directory product: `ACTIVE_DIRECTORY`, `OPENLDAP`, `DS389_FREEIPA` or `GENERIC`. Absent when `anonymousReadDenied` is `true` |
+| vendorName | string | Vendor name the directory declares |
+| vendorVersion | string | Vendor version the directory declares |
+| namingContexts | array of string | The naming contexts, at most 200 values. Always present, empty when the directory declares none |
+| defaultNamingContext | string | The default naming context |
+| pagedResultsSupported | boolean | `false` unless the paged results control is declared |
+| anonymousReadDenied | boolean | `true` when the directory does not publish its root DSE to this bind, or publishes it without any product sign (no vendor name, capability, object class or naming context). The values it did publish are still given |
+| supportedControls | array of string | The supported controls, at most 200 values. Always present |
+| supportedCapabilities | array of string | The supported capabilities, at most 200 values. Always present |
+
+The directory's own text, the address and the bind DN are not in the answer.
+
+## Turn Diagnostic Mode On {#diagnostic-mode-on}
+
+Raises the LDAP operation log of the connection from DEBUG to INFO on the gateways for 15, 30 or 60 minutes, without a restart, as the **Diagnostic Mode** switch of the screen does. The end time is stored and the mode turns itself off then. Calling again sets a new end. Only the mode is stored: the rest of the connection is kept as it is, and the connection is deployed to the gateways again.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/connections/{connectionName}/ldap-diagnostic-mode
+```
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| minutes | integer | Yes | `15`, `30` or `60`. A whole number. A fraction such as `15.5` or `15.0` is another value. The string `"15"` is read as `15` |
+
+```json
+{
+  "minutes": 30
+}
+```
+
+### Response (200 OK)
+
+The [write envelope](/api-reference/apiops-common-contract#write-responses). `runtimeDeployment` reports the deploy. It is absent for a disabled connection, which is not deployed.
+
+```json
+{
+  "status": "SUCCESS",
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "revision": 7,
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  },
+  "result": {
+    "connectionName": "corp-ldap",
+    "diagnosticUntil": "2027-01-12T10:30:00Z",
+    "diagnosticActive": true
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.connectionName | string | Name of the connection |
+| result.diagnosticUntil | string | When the mode turns itself off. Absent when it is off |
+| result.diagnosticActive | boolean | Whether the mode is on |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `minutes` is missing (`params.parameter = minutes`, `params.reason = required`), or is not `15`, `30` or `60` (`params.reason = notAllowed`, with `params.value` and `params.allowed`). A mode with no end would flood the logs. A value that is not a number (`true`, a list, an object) is refused before anything is read |
+
+## Turn Diagnostic Mode Off {#diagnostic-mode-off}
+
+Ends the Diagnostic Mode of the connection before its time is up. Only the mode is stored and the connection is deployed to the gateways again. A connection whose mode is already off answers the same.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/connections/{connectionName}/ldap-diagnostic-mode
+```
+
+The call takes no body.
+
+### Response (200 OK)
+
+The same envelope as [Turn Diagnostic Mode On](#diagnostic-mode-on), with `diagnosticUntil` absent and `diagnosticActive` `false`.
+
+## Body {#body}
+
+[Test LDAP Connection](#test-ldap-connection) and [Read Root DSE](#read-root-dse) take no body. Send none or `{}`. A body with any other field (an address, a filter, a password) answers `400 unknownField` and nothing is called. The read-only names that every Management API body accepts and ignores (`id` and the audit dates) pass, and are not read.
+
+## Notes
+
+- **Limits.** Each directory operation is limited by the connection's own connection timeout (30 seconds when it is not set). There is no overall limit, and the step-by-step test runs its steps one after the other.
+- **Nothing is stored.** The test and the root DSE store and deploy nothing.
+- **A certificate the project may not use.** A connection whose stored certificate its project may not use answers `404 resourceNotFound` on the test and the root DSE, and nothing is called.
+
+## Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two LDAP connections of the name (`params.reason = ambiguousName`); see also each call |
+| 400 | unknownField | A call that takes no body got a field |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the connection is unknown, of another type, of another project, or not usable |
+
+## cURL Example
+
+```bash
+curl -X POST \
+  "https://demo.apinizer.com/apiops/projects/MyProject/connections/corp-ldap/ldap-diagnostic-mode" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "minutes": 30 }'
+```
+
+## Related Documentation
+
+- [LDAP Connection](/api-reference/connections/connections/connection-ldap) - Create and manage the connection
+- [Identity Provider Checks](/api-reference/admin/identity-provider-checks) - Checks of an LDAP identity provider
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys

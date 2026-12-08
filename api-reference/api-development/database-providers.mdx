@@ -1,0 +1,407 @@
+---
+title: "Database Providers"
+description: "Lists, reads, creates, replaces, previews the change of and deletes the database identity providers of a project: a database query that checks a user's password hash, with optional user and organization synchronization."
+---
+
+## Overview
+
+A database identity provider checks a user against a table of a database connection: a query reads the user's password hash and Apinizer compares it with the hash of the entered password. It is the **Database** screen of the identity providers. These calls manage the provider records by name. No call reaches the database.
+
+| Call | Path |
+|------|------|
+| [List Database Providers](#list-database-providers) | `GET /apiops/projects/{projectName}/database-providers` |
+| [Get Database Provider](#get-database-provider) | `GET /apiops/projects/{projectName}/database-providers/{providerName}` |
+| [Create Database Provider](#create-database-provider) | `POST /apiops/projects/{projectName}/database-providers` |
+| [Replace Database Provider](#replace-database-provider) | `PUT /apiops/projects/{projectName}/database-providers/{providerName}` |
+| [Preview Database Provider Change](#preview-database-provider-change) | `POST /apiops/projects/{projectName}/database-providers/{providerName}/change-preview` |
+| [Delete Database Provider](#delete-database-provider) | `DELETE /apiops/projects/{projectName}/database-providers/{providerName}` |
+
+All calls follow the [Common Contract](/api-reference/apiops-common-contract): the error envelope, the `errorKey` values, the correlation ID and the paging fields are described there.
+
+## Authentication and permissions
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Call | Who may call it |
+|------|-----------------|
+| List, Get | **IDENTITY** view in the project, or the system project manager. Manage without view is not enough |
+| Create, Replace, Preview | **IDENTITY** manage in the project, or the system project manager |
+| Delete | **IDENTITY** manage in the project, the system project manager or the system administrator |
+
+Use `admin` as `projectName` for the providers of the **Administration**; only the system administrator may call them. A caller without the permission gets `404 resourceNotFound`, the answer for an unknown project, before the name or the body is read.
+
+A provider is found only in the project of the path. The name must match exactly (case-sensitive). If two providers share a name, the call answers `400 malformedRequest` with `params.reason = ambiguousName`.
+
+## Write-only test password
+
+`testPassword` is the password of the screen's test user. It is write-only:
+
+- It is never answered. An answer carries `testPasswordSet`, which tells whether one is stored.
+- On a Replace, an empty or absent `testPassword` keeps the stored value, as the screen does.
+- A change is listed in a preview with `masked: true` and no value.
+- A stored password is saved encrypted; a `${variable}` reference is stored as written.
+
+## Database connection by name
+
+`connectionName` names a database connection. The nearest scope wins: the provider's own project, then the Administration. For a provider of the Administration, the Administration first, then any project. When a Replace names the connection the provider already stores, it stays. A name that no usable connection holds answers `400 malformedRequest` with `params.parameter = connectionName` and `params.reason = referenceNotResolved`; two connections of one name in the scope that holds it answer `reason = ambiguousName`. In an answer, `connectionName` is empty when the stored connection is not one the provider may use; a Replace that sends it empty keeps the stored connection.
+
+## List Database Providers {#list-database-providers}
+
+Lists the database providers of the project, sorted by name.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/database-providers
+```
+
+### Path and Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the providers of the Administration |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+There is no `sort` parameter; the rows are ordered by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "crm-users",
+      "description": "Customer portal accounts",
+      "testUsername": "probe-user"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc", "id,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| items[].name | string | Name of the provider |
+| items[].description | string | Description |
+| items[].testUsername | string | User name of the screen's test |
+| page, size, totalElements, totalPages | integer | Paging. See [Pagination](/api-reference/apiops-common-contract#pagination) |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `size` above `200` (`reason = pageSizeTooLarge`), negative `page` |
+| 404 | resourceNotFound | The project is unknown, or the token's user may not view identity providers in it |
+
+## Get Database Provider {#get-database-provider}
+
+Reads one database provider with every field. The answer can be sent back unchanged in a [Replace](#replace-database-provider) call.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/database-providers/{providerName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the Administration |
+| providerName | string | Yes | Exact name of the provider |
+
+### Response (200 OK)
+
+The fields are described in [Provider fields](#provider-fields).
+
+```json
+{
+  "name": "crm-users",
+  "description": "Customer portal accounts",
+  "encryptionType": "SHA256",
+  "encodingType": "BASE64",
+  "saltPre": "",
+  "saltPost": "",
+  "connectionName": "crm-db",
+  "query": "SELECT password_hash FROM users WHERE username = ?",
+  "testUsername": "probe-user",
+  "testPasswordSet": true,
+  "syncUserListQuery": "SELECT username, email FROM users",
+  "identitySyncProfile": {
+    "enabled": false,
+    "syncDeactivationMode": "DISABLE"
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two providers have this name (`reason = ambiguousName`) |
+| 404 | resourceNotFound | No such provider in the project, or no permission |
+
+## Provider fields {#provider-fields}
+
+These fields are the response of Get, the body of Create and Replace, and the body of Preview.
+
+| Field | Description |
+|-------|-------------|
+| name | Unique name in the project (case-insensitive). Required. It becomes a path segment, so it must not contain `/`, `\`, `;`, `%`, a control character or a line separator, and must not be `.` or `..`. See [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names) |
+| description | Description |
+| encryptionType | How the stored password is hashed: `NONE`, `MD2`, `MD5`, `SHA1`, `SHA_224`, `SHA256`, `SHA384`, `SHA512`, `RC2`, `RC4` and the other values of the screen's list |
+| encodingType | How the hash is encoded: `BASE64` or `HEXADECIMAL` |
+| saltPre | Text added before the password before hashing |
+| saltPost | Text added after the password before hashing |
+| connectionName | Name of the database connection. Required. See [Database connection by name](#database-connection-by-name) |
+| query | Query that reads the user's password hash. Required |
+| testUsername | User name of the screen's test. Required |
+| testPassword | Password of the screen's test. Write-only, see [Write-only test password](#write-only-test-password) |
+| testPasswordSet | Answer only. Whether a test password is stored |
+| syncUserListQuery | Query of the user sync |
+| syncOrganizationListQuery | Query of the organization sync |
+| identitySyncProfile | Sync settings, see below |
+
+### Sync settings {#sync-settings}
+
+| Field | Description |
+|-------|-------------|
+| enabled | Whether the scheduled sync runs. Default `false` |
+| syncCronExpression | Quartz cron expression of the scheduled sync |
+| syncDeactivationMode | What the sync does to a consumer the source no longer lists: `DISABLE` (default), `DELETE` or `NONE` |
+| syncFilter | Which users, groups and roles the sync takes. An object with `users`, `groups` and `roles`; each has `include` and `exclude` pattern lists, `matchType` (`GLOB` or `REGEX`), `matchField` (`USERNAME`, `EMAIL`, `FULL_NAME`, `EXTERNAL_ID`, `PATH` or `NAME`) and `caseSensitive` |
+| scopeExitPolicy | What the sync does to a consumer that leaves the filter's scope: `LEAVE`, `DISABLE` or `TOMBSTONE` |
+| deactivationThresholdPercent | The sync does not deactivate when more than this percent of the consumers would be deactivated |
+| deactivationThresholdCount | The sync does not deactivate when more than this many consumers would be deactivated |
+| disableDestructiveReconcileWithoutStableId | Turns off disable and delete when the source gives no stable identifier |
+
+The state that the sync writes itself (the last run, a run in progress, a pending manual trigger) is neither answered nor written. A Replace keeps it. Queue and read runs with the [Identity Sync Runs](/api-reference/identity-sync-runs) API.
+
+## Create Database Provider {#create-database-provider}
+
+Adds a database provider to the project. The save is the one of the screen: the test password is stored encrypted, the provider is deployed to the gateways, and its sync is scheduled when enabled.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/database-providers
+```
+
+### Request Body
+
+The provider, as [Get](#get-database-provider) answers it, with `testPassword` when the screen's test needs one. Required: `name`, `connectionName`, `query` and `testUsername`. A missing one answers `400 malformedRequest` with `params.parameter` naming it and `params.reason = required`.
+
+```json
+{
+  "name": "crm-users",
+  "description": "Customer portal accounts",
+  "encryptionType": "SHA256",
+  "encodingType": "BASE64",
+  "connectionName": "crm-db",
+  "query": "SELECT password_hash FROM users WHERE username = ?",
+  "testUsername": "probe-user",
+  "testPassword": "<test-password>"
+}
+```
+
+### Response (201 Created)
+
+The `Location` header holds `/apiops/projects/{projectName}/database-providers/{name}`. The body is the [write response](/api-reference/apiops-common-contract#write-responses); `result` is the stored provider with `testPasswordSet`, never the password.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "name": "crm-users",
+    "encryptionType": "SHA256",
+    "encodingType": "BASE64",
+    "connectionName": "crm-db",
+    "query": "SELECT password_hash FROM users WHERE username = ?",
+    "testUsername": "probe-user",
+    "testPasswordSet": true
+  },
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | No body (`parameter = body`); a required field is missing (`reason = required`); a list holds a null element (`reason = nullElement`); the name holds a character a path cannot carry (`reason = invalidName`, `params.character`); the connection is unknown (`referenceNotResolved`) or ambiguous (`ambiguousName`); a sync setting is refused, with the error key of the screen's save |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project is unknown, or no permission |
+| 409 | duplicateName | Another database provider of the project has this name (case-insensitive). Nothing is saved |
+
+## Replace Database Provider {#replace-database-provider}
+
+Replaces the whole provider. Send every field, as [Get](#get-database-provider) answers it. A field you leave out is stored empty, or as the default that Get shows for it, except `testPassword`: empty or absent keeps the stored one.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/database-providers/{providerName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the Administration |
+| providerName | string | Yes | Exact name of the provider |
+
+### Request Body
+
+The fields of [Provider fields](#provider-fields). The required fields and the connection rule are Create's. A different `name` renames the provider; the new name is checked like on Create. The sync state is kept.
+
+### Response (200 OK)
+
+The [write response](/api-reference/apiops-common-contract#write-responses) with `result` the stored provider. The provider is deployed to the gateways again, and its sync schedule follows the sync settings. Check `runtimeDeployment.state`.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | The errors of Create, plus `reason = scheduleFailed` for an invalid `syncCronExpression` |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | No such provider, or no permission |
+| 409 | duplicateName | The new name is held by another database provider of the project |
+
+## Preview Database Provider Change {#preview-database-provider-change}
+
+Shows which fields a [Replace](#replace-database-provider) with the same body would change. Nothing is stored, deployed or sent, and no database is called.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/database-providers/{providerName}/change-preview
+```
+
+### Request Body
+
+The body of the Replace call. The answer of Get is accepted. It goes through the Replace's own steps: a missing field, a connection the provider may not use, and a name in use are refused with the answers of the Replace; the sync settings check of the save runs too. The scheduling step does not run: an invalid `syncCronExpression` passes here, and the Replace answers `400 scheduleFailed`.
+
+### Response (200 OK)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `true` when at least one field changes. `false`: the Replace would save the same settings again |
+| truncated | boolean | The list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the record's fields |
+| changes[].section | string | Group of the change. Null when the record has no groups |
+| changes[].path | string | Where the change is |
+| changes[].label | string | Readable field name |
+| changes[].kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| changes[].valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| changes[].before | string | The stored value. Null when there is none, when the value is a secret, or when it names a record the caller may not see |
+| changes[].after | string | The value the Replace would store, with the same rules |
+| changes[].masked | boolean | `true`: the value is a secret and changed. No value is returned |
+
+The connection is shown by name. An empty `testPassword` keeps the stored one and is not listed.
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "query",
+      "label": "Query",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "before": "SELECT password_hash FROM users WHERE username = ?",
+      "after": "SELECT pwd FROM accounts WHERE login = ?",
+      "masked": false
+    },
+    {
+      "path": "testPassword",
+      "label": "Test password",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "masked": true
+    }
+  ]
+}
+```
+
+### Errors
+
+The errors of [Replace](#replace-database-provider), except `scheduleFailed`. A caller that may not manage the stored provider gets `404 resourceNotFound`.
+
+## Delete Database Provider {#delete-database-provider}
+
+Deletes the provider. The delete is the one of the screen: the consumers the provider synced are released to manual management, its sync job is removed, and it is undeployed from the gateways.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/database-providers/{providerName}
+```
+
+### Path and Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the Administration |
+| providerName | string | Yes | Exact name of the provider |
+| force | boolean | No | Delete even when records still use the provider. They keep the reference to the deleted provider |
+
+A policy, a proxy group, a global policy group or an application that uses the provider blocks the delete. Without `force` such a delete is refused and nothing changes.
+
+### Response (200 OK)
+
+The [write response](/api-reference/apiops-common-contract#write-responses). `runtimeDeployment` reports the undeploy. `result` is present only when `force` deleted a provider that was in use:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.usages | array | The users you may see, at most 5, each with `type`, `name` and `projectName` (and `subType` when it applies). No identifier |
+| result.total | integer | Number of records that use the provider |
+| result.otherProjects | integer | Of `total`, the records of other projects. They are not named |
+| result.noAccess | integer | Of `total`, the records you may not view. They are not named |
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "usages": [
+      { "type": "POLICY", "name": "portal-login", "projectName": "finance" }
+    ],
+    "total": 1,
+    "otherProjects": 0,
+    "noAccess": 0
+  },
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 404 | resourceNotFound | No such provider, or no permission |
+| 409 | dependencyConflict | Records use the provider and `force` is not `true`. `params.reason = identitySourceInUse`, with `params.usages`, `params.total`, `params.otherProjects` and `params.noAccess`. Nothing changes |
+| 409 | lifecycleConflict | A gateway did not confirm the undeploy, so nothing was deleted. `params.reason = AssetLifecycle.deleteUndeployFailed`, and `params.deploymentResult` lists every pod. Try again later. `force` does not override it, and this call has no `withoutGatewayConfirmation` parameter |
+
+## Notes
+
+- The write calls do not read `If-Match` or `Idempotency-Key`; the answer carries no `resourceVersion`.

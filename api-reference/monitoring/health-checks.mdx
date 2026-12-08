@@ -1,0 +1,410 @@
+---
+title: "Health Checks"
+description: "Reads the health checks of a project: the list, the health check of one API Proxy, LLM provider, MCP Gateway or A2A Gateway, its check log, the availability of a period, and the metrics in the Prometheus text format. All calls are read-only."
+---
+
+## Overview
+
+These calls expose the **Monitoring > Health Checks** screen to other systems. Creating and editing health checks is not part of the Management API.
+
+| Call | Path |
+|------|------|
+| [List Health Checks](#list-health-checks) | `GET /apiops/projects/{projectName}/monitoring/health-checks` |
+| [Get Health Check](#get-health-check) | `GET /apiops/projects/{projectName}/monitoring/health-checks/{kind}/{name}` |
+| [List Checks](#list-checks) | `GET /apiops/projects/{projectName}/monitoring/health-checks/{kind}/{name}/checks` |
+| [Get Availability](#get-availability) | `GET /apiops/projects/{projectName}/monitoring/health-checks/availability` |
+| [Get Metrics](#get-metrics) | `GET /apiops/projects/{projectName}/monitoring/health-checks/metrics` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The token's user needs **MONITORING** view or manage in the project (the System Administrator and Analyzer roles hold it in every project; under `admin` only these two roles are accepted), and the installation needs the Monitoring license module. Without the license module every call answers `403 licenseModuleNotEnabled`. See [Permissions](/api-reference/monitoring#permissions).
+
+## Integration switches
+
+Each call is available only while the matching channel is on in the workspace settings (**Monitoring > Health Checks > Integrations**). A channel that is off answers `404 resourceNotFound`, as an address that does not exist:
+
+| Calls | Channel | `params.healthCheckIntegration` of the 404 |
+|-------|---------|--------------------------------------------|
+| List, Get, List Checks, Get Availability | REST API | `restApi` |
+| Get Metrics | Prometheus | `prometheus` |
+
+```json
+{
+  "status": "FAILURE",
+  "errorKey": "resourceNotFound",
+  "message": "error.resourceNotFound",
+  "params": {
+    "healthCheckIntegration": "restApi"
+  },
+  "correlationId": "7f1c9e2a-8f43-4d2e-9a11-6b5d0c3e2f77"
+}
+```
+
+With `admin` as `projectName`, the settings of the Administration scope apply and the calls cover the health checks of every project.
+
+## Kinds {#kinds}
+
+A health check belongs to an owner. The `kind` is one of:
+
+| kind | Owner | Items of the health check | License module |
+|------|-------|---------------------------|----------------|
+| api_proxy | API Proxy | The routing addresses of its upstream configuration, and the API Proxy check | Base |
+| llm_provider | LLM provider connection | Its models | AI Gateway |
+| mcp_gateway | MCP Gateway | Its backend MCP servers | AI Gateway |
+| a2a_gateway | A2A Gateway | Its agents | AI Gateway |
+
+`kind` is read without regard to case. A kind that is unknown, or whose license module is not enabled, answers `400 malformedRequest` with `params.parameter = kind`, `params.reason = unknownKind` and `params.value`.
+
+## List Health Checks {#list-health-checks}
+
+Lists every API Proxy, LLM provider, MCP Gateway and A2A Gateway that is visible from the project, with its health check.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/health-checks
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| kind | string | No | `api_proxy`, `llm_provider`, `mcp_gateway` or `a2a_gateway`. Default: every licensed kind |
+| status | string | No | Keep the health checks of these statuses: `DISABLED`, `UP`, `DEGRADED`, `DOWN`, `PENDING`, `FAILED_LAST_HOUR`. Repeat the parameter for several values |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are ordered by kind, then by name. There is no `sort` parameter.
+
+### Response (200 OK)
+
+```json
+{
+  "content": [
+    {
+      "kind": "api_proxy",
+      "name": "OrdersAPI",
+      "enabled": true,
+      "status": "UP",
+      "since": "2027-01-10T06:00:00Z",
+      "intervalSeconds": 60,
+      "uptime24h": 99.93,
+      "items": [
+        {
+          "item": "https://orders.internal.example.com",
+          "check": "BACKEND",
+          "included": true,
+          "status": "UP",
+          "since": "2027-01-10T06:00:00Z",
+          "lastCheckAt": "2027-01-12T09:59:30Z",
+          "responseTimeMs": 48,
+          "httpStatus": 200
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+:::note
+
+This list does not use the `items` / `sort` page envelope of the other lists. It answers `content`, `page`, `size`, `totalElements` and `totalPages`, with no `status` member.
+
+:::
+
+#### Health Check Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| kind | string | `api_proxy`, `llm_provider`, `mcp_gateway` or `a2a_gateway` |
+| name | string | Name of the owner |
+| project | string | Name of the project of the owner. Present only under `admin` |
+| enabled | boolean | `true` when the backend check or the API Proxy check is on |
+| status | string | `DISABLED`, `UP`, `DEGRADED`, `DOWN` or `PENDING`, as the screen shows it |
+| since | string | Since when the status holds. Absent while the health check is disabled |
+| intervalSeconds | integer | Seconds between two checks |
+| uptime24h | number | Percentage of the checks that passed in the last 24 hours |
+| items | array | The checked items |
+
+#### Item Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| item | string | For an API Proxy target: its routing address (masked). Otherwise the model, MCP server or agent name. For the API Proxy check: its request URL |
+| check | string | `BACKEND` or `API_PROXY` |
+| included | boolean | `false` when the item is left out of the check |
+| status | string | `UP`, `DEGRADED`, `DOWN` or `PENDING`. Empty while the check is off |
+| since | string | Since when the status holds |
+| lastCheckAt | string | Time of the last check |
+| responseTimeMs | integer | Response time of the last check in milliseconds |
+| httpStatus | integer | HTTP status of the last check |
+| message | string | Short reason of the last failed check |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Unknown or unlicensed `kind` (`reason = unknownKind`), `size` above `200` (`reason = pageSizeTooLarge`), negative `page` |
+| 403 | licenseModuleNotEnabled | The installation has no Monitoring license module |
+| 404 | resourceNotFound | The REST API channel is off, or the project is unknown or not readable |
+
+## Get Health Check {#get-health-check}
+
+Reads the health check of one owner with every checked item.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/health-checks/{kind}/{name}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the Administration scope |
+| kind | string | Yes | One of the [kinds](#kinds) |
+| name | string | Yes | Name of the API Proxy, LLM provider, MCP Gateway or A2A Gateway |
+
+### Response (200 OK)
+
+The body is one health check, with the fields of the [list](#list-health-checks) row.
+
+```json
+{
+  "kind": "llm_provider",
+  "name": "primary-llm",
+  "enabled": true,
+  "status": "DEGRADED",
+  "since": "2027-01-12T09:12:00Z",
+  "intervalSeconds": 120,
+  "uptime24h": 97.4,
+  "items": [
+    {
+      "item": "gpt-4o",
+      "check": "BACKEND",
+      "included": true,
+      "status": "UP",
+      "since": "2027-01-10T06:00:00Z",
+      "lastCheckAt": "2027-01-12T09:58:00Z",
+      "responseTimeMs": 612,
+      "httpStatus": 200
+    },
+    {
+      "item": "gpt-4o-mini",
+      "check": "BACKEND",
+      "included": true,
+      "status": "DOWN",
+      "since": "2027-01-12T09:12:00Z",
+      "lastCheckAt": "2027-01-12T09:58:00Z",
+      "responseTimeMs": 5000,
+      "httpStatus": 503,
+      "message": "Service unavailable"
+    }
+  ]
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Unknown or unlicensed `kind` (`reason = unknownKind`); two owners of the kind have this name (`reason = ambiguousName`, `params.parameter = name`) |
+| 403 | licenseModuleNotEnabled | The installation has no Monitoring license module |
+| 404 | resourceNotFound | The REST API channel is off, no owner of that kind has the name (`params.healthCheck` carries the name), or the project is unknown or not readable |
+
+## List Checks {#list-checks}
+
+Lists the stored checks of one health check, newest first: when, which item, the result, the response time, the HTTP status and a short reason. A response body is never answered. Results are kept for 30 days by default.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/health-checks/{kind}/{name}/checks
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the Administration scope |
+| kind | string | Yes | One of the [kinds](#kinds) |
+| name | string | Yes | Name of the owner |
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the range. See [Time range](/api-reference/monitoring#time-range). Default: 24 hours before `to` |
+| to | string | No | End of the range. Default: now |
+| failedOnly | boolean | No | `true` returns only the failed checks. Default `false` |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+```json
+{
+  "kind": "llm_provider",
+  "name": "primary-llm",
+  "from": "2027-01-11T10:00:00Z",
+  "to": "2027-01-12T10:00:00Z",
+  "content": [
+    {
+      "at": "2027-01-12T09:58:00Z",
+      "itemId": "mdl-2",
+      "item": "gpt-4o-mini",
+      "status": "DOWN",
+      "responseTimeMs": 5000,
+      "httpStatus": 503,
+      "message": "Service unavailable"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| kind, name | string | The owner |
+| from, to | string | The range that was read |
+| content | array | The stored checks, newest first |
+| content[].at | string | Time of the check |
+| content[].itemId | string | Item id of the check: the routing address id, model id, MCP server or agent id, or `api-proxy-check` |
+| content[].item | string | The item as the screen shows it: an API Proxy target's routing address (masked), otherwise the model, MCP server or agent name |
+| content[].status | string | `UP`, `DEGRADED` or `DOWN` |
+| content[].responseTimeMs | integer | Response time in milliseconds |
+| content[].httpStatus | integer | HTTP status of the check |
+| content[].message | string | Short reason of a failed check |
+| page, size, totalElements, totalPages | | Paging fields |
+
+### Errors
+
+The same as [Get Health Check](#get-health-check), plus `400 malformedRequest` for a range that is inverted (`invalidRange`), wider than the allowed number of days (`rangeTooWide`) or unreadable.
+
+## Get Availability {#get-availability}
+
+Reads the availability of every monitored API Proxy, model, MCP server and agent over a period, as **Overview > Availability** shows it.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/health-checks/availability
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the range. See [Time range](/api-reference/monitoring#time-range). Default: 24 hours before `to` |
+| to | string | No | End of the range. Default: now |
+
+### Response (200 OK)
+
+```json
+{
+  "from": "2027-01-11T10:00:00Z",
+  "to": "2027-01-12T10:00:00Z",
+  "entries": [
+    {
+      "kind": "api_proxy",
+      "name": "OrdersAPI",
+      "project": "Payments",
+      "status": "UP",
+      "since": "2027-01-10T06:00:00Z",
+      "uptime": 99.93,
+      "problems": 1,
+      "problemSeconds": 62,
+      "longestSeconds": 62,
+      "lastError": "Connection timed out"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| from, to | string | The period that was read |
+| entries | array | One entry per monitored item |
+| entries[].kind | string | The kind of the owner (`api_proxy`, `llm_provider`, `mcp_gateway` or `a2a_gateway`) |
+| entries[].name | string | Name of the API Proxy, model, MCP server or agent |
+| entries[].owner | string | For the AI kinds: the LLM provider, MCP Gateway or A2A Gateway |
+| entries[].project | string | Project name |
+| entries[].status | string | Current status: `UP`, `DEGRADED`, `DOWN` or `PENDING` |
+| entries[].since | string | Since when the status holds |
+| entries[].uptime | number | Percentage of the period without an outage. Only the down time counts |
+| entries[].problems | integer | Problems in the period (down or partly working) |
+| entries[].problemSeconds | integer | Seconds of the period with a problem (down or partly working) |
+| entries[].longestSeconds | integer | Seconds of the longest problem |
+| entries[].lastError | string | Short reason of the last problem |
+
+API Proxy entries are read when the Base license module is enabled, and AI entries when the AI Gateway module is enabled.
+
+### Errors
+
+`400 malformedRequest` for a bad range, `403 licenseModuleNotEnabled`, and `404 resourceNotFound` while the REST API channel is off or the project is not readable.
+
+## Get Metrics {#get-metrics}
+
+Reads the health check metrics in the Prometheus text format, for a scraper (Prometheus, Grafana Alloy, Zabbix, Datadog, Dynatrace, Elastic).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/health-checks/metrics
+```
+
+The call has no query parameters and no body.
+
+### Response (200 OK)
+
+The content type is `text/plain;version=0.0.4;charset=utf-8`. The body is the Prometheus exposition format, not JSON.
+
+```
+apinizer_health_check_up{project="Payments",kind="api_proxy",name="OrdersAPI",item="https://orders.internal.example.com",check="BACKEND"} 1
+apinizer_health_check_response_time_seconds{project="Payments",kind="api_proxy",name="OrdersAPI",item="https://orders.internal.example.com",check="BACKEND"} 0.048
+```
+
+| Metric | Level | Description |
+|--------|-------|-------------|
+| apinizer_health_check_up | Checked item | Whether the item is up |
+| apinizer_health_check_response_time_seconds | Checked item | Response time of the last check |
+| apinizer_health_check_last_check_timestamp_seconds | Checked item | Time of the last check |
+| apinizer_health_check_status | Health check | Status of the health check |
+| apinizer_health_check_status_since_timestamp_seconds | Health check | Since when the status holds |
+| apinizer_health_check_enabled | Health check | Whether the health check is enabled |
+
+The labels are `project`, `kind`, `name`, `item` and `check`.
+
+- Only the health checks that the Prometheus channel of the workspace covers are written.
+- The values come from the stored state. Reading never starts a check, and the answer comes from a copy that is at most 15 seconds old.
+
+### Errors
+
+An error is answered as JSON: `404 resourceNotFound` while the Prometheus channel is off (`params.healthCheckIntegration = prometheus`) or the project is not readable, and `403 licenseModuleNotEnabled`.
+
+## cURL Example
+
+```bash
+curl -X GET \
+  "https://demo.apinizer.com/apiops/projects/Payments/monitoring/health-checks?kind=api_proxy&status=DOWN&status=DEGRADED" \
+  -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+## Related Documentation
+
+- [Monitoring API](/api-reference/monitoring) - Rules shared by the monitoring endpoints
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys

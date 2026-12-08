@@ -1,0 +1,425 @@
+---
+title: "Quota Alerts"
+description: "Lists, reads, creates, replaces and deletes the quota alerts of a project (the Alerts tab of the Credential Quota Usage screen), and reads the counters an alert watches and the notifications it sent."
+---
+
+## Overview
+
+A quota alert is a rule that sends a notification when a quota counter meets a condition, for example when a consumer has used 90 percent of its monthly quota. These calls expose the **Alerts** tab of the **Credential Quota Usage** screen. Quota alerts that are currently in a problem state also appear in [Active Alerts](/api-reference/monitoring/active-alerts) as the `QUOTA` kind.
+
+| Call | Path |
+|------|------|
+| [List Quota Alerts](#list-quota-alerts) | `GET /apiops/projects/{projectName}/quota-alerts` |
+| [Get Quota Alert](#get-quota-alert) | `GET /apiops/projects/{projectName}/quota-alerts/{alertName}` |
+| [List Counters](#list-counters) | `GET /apiops/projects/{projectName}/quota-alerts/{alertName}/counters` |
+| [List History](#list-history) | `GET /apiops/projects/{projectName}/quota-alerts/{alertName}/history` |
+| [Create Quota Alert](#create-quota-alert) | `POST /apiops/projects/{projectName}/quota-alerts` |
+| [Replace Quota Alert](#replace-quota-alert) | `PUT /apiops/projects/{projectName}/quota-alerts/{alertName}` |
+| [Delete Quota Alert](#delete-quota-alert) | `DELETE /apiops/projects/{projectName}/quota-alerts/{alertName}` |
+
+All calls follow the [Common Contract](/api-reference/apiops-common-contract): the error envelope, the `errorKey` values, the correlation ID and the paging fields.
+
+## Authentication and permissions {#permissions}
+
+Every call requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Who may call them |
+|-------|-------------------|
+| List, Get, List Counters, List History | **IDENTITY** or **AI_BUDGETS** view in the project, or the system project manager |
+| Create, Replace, Delete | **IDENTITY** or **AI_BUDGETS** manage in the project, or the system project manager |
+
+Every refusal answers the `404 resourceNotFound` of an unknown project, before the name or the body is read. The system administrator who is not a member of the project is not admitted on these calls, although the screen admits that user.
+
+## Scope and names {#scope}
+
+- `projectName` addresses the quota alerts of that project. `admin` addresses the quota alerts that belong to no project, and only the system administrator may use it.
+- An alert is addressed by its name. A name is unique in its scope; names are compared after trimming blanks. A name that the scope does not hold answers `404 resourceNotFound`, also when another project holds it. Two stored alerts with the same name answer `400 malformedRequest` with `params.reason = ambiguousName`.
+- A reference in a body is a name, never an identifier: organizations by code, consumers by consumer key, API proxies and API proxy groups by name, the e-mail connection by name, an LLM provider by name.
+
+## Quota alert object {#quota-alert-object}
+
+The answer of [Get Quota Alert](#get-quota-alert), a row of [List Quota Alerts](#list-quota-alerts) and the body of [Create](#create-quota-alert) and [Replace](#replace-quota-alert) have the same shape. The answer of a read can be sent back as a replace body.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Name of the alert. Required on a write. Trimmed |
+| description | string | Free text |
+| enabled | boolean | `true` when the alert is evaluated. A write that leaves it out stores `true` |
+| conditionType | string | Required on a write. `USAGE_PERCENT_ABOVE`, `REMAINING_COUNT_BELOW`, `QUOTA_EXHAUSTED` or `CONSECUTIVE_WINDOWS_ABOVE` |
+| thresholdPercent | number | Usage threshold in percent. Required for `USAGE_PERCENT_ABOVE` and `CONSECUTIVE_WINDOWS_ABOVE` |
+| remainingCount | integer | Remaining count threshold. Required for `REMAINING_COUNT_BELOW` |
+| consecutiveWindowCount | integer | Number of closed windows to inspect for `CONSECUTIVE_WINDOWS_ABOVE`. At least `2` |
+| quotaInterval | string | The interval the alert watches: `ONE_HOUR`, `ONE_DAY` or `ONE_MONTH`. Absent means every interval |
+| counterTypeList | array of string | The counter types the alert watches: `CREDENTIAL_PLAN`, `SUBSCRIPTION`, `POLICY`, `RLC`, `UNKNOWN`, `AI_TOKEN`, `AI_COST` or `TYPED_REQUEST_RATE`. Empty means the gateway counter types `CREDENTIAL_PLAN`, `POLICY`, `RLC`, `UNKNOWN` and `TYPED_REQUEST_RATE` only; the AI types must be listed |
+| aiDimensionType | string | `MODEL` or `PROVIDER`. Absent means the AI scope-total counters only |
+| aiDimensionRefs | array of string | With `MODEL`: model ids as the counters carry them. With `PROVIDER`: names of LLM providers of the project or of the Administration. Empty means every model or provider |
+| organizationCodes | array of string | Codes of the organizations whose counters the alert watches. Empty means every organization |
+| consumerKeys | array of string | Consumer keys of the consumers whose counters the alert watches. Empty means every consumer |
+| apiProxyNames | array of string | Names of the API proxies of the project the alert watches |
+| apiProxyGroupNames | array of string | Names of the API proxy groups of the project the alert watches. With both proxy lists empty the alert watches every counter |
+| emailConnectionName | string | Name of the e-mail connection, of the project or of the Administration, that sends the mail |
+| mailSubject | string | Subject of the mail |
+| mailContent | string | Content of the mail |
+| staticEmailList | array of string | Fixed recipient addresses |
+| recipientTypeList | array of string | `ORGANIZATION`, `ACCOUNT` or `STATIC`. Several may be selected. Empty is read as `STATIC` only |
+| notificationCount | integer | Notifications sent per quota window while the condition holds. `1` sends once, more sends reminders |
+| reminderIntervalMinutes | integer | Minutes between two notifications of one window. Required, at least `1`, when `notificationCount` is above `1` |
+| actionList | array | Read-only. The additional notification actions, each with `type` and `name` only. See the note below |
+| currentState | object | Read-only. The current state of the alert, see below |
+| createdDate | string | Read-only. Creation time |
+| lastModifiedDate | string | Read-only. Time of the last change |
+
+`currentState`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| state | string | `CONDITION_MET`, `CONDITION_NOT_MET` or `NO_MATCHING_COUNTERS`. Absent while the alert is disabled |
+| matchedCounters | integer | Number of active counters in the scope of the alert |
+| metCounters | integer | Number of those counters that meet the condition |
+| snapshotAt | string | When the counters were last synchronised |
+| lastNotifiedAt | string | When the alert last notified |
+| lastNotifiedConsumer | string | The consumer the last notification was about, when it may be shown |
+
+:::note
+
+The notification actions of an alert (`actionList`) are read-only. A create stores none, a replace keeps the stored ones, and the fields `actionList`, `currentState`, `createdDate` and `lastModifiedDate` of a body are accepted and ignored. Because a create stores no action, a new alert must have an e-mail connection with a recipient source (see [Errors](#create-errors)).
+
+:::
+
+A stored reference that the scope cannot name (a deleted record, a record of another project, a consumer without a consumer key) is not answered by a read. A replace keeps it as it is stored, so a read answer sent back changes nothing.
+
+## List Quota Alerts {#list-quota-alerts}
+
+Lists the quota alerts of the project, each as the [quota alert object](#quota-alert-object) with its current state.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/quota-alerts
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are sorted by name. There is no `sort` parameter.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "monthly-quota-90",
+      "description": "Warns the partner team at 90 percent of the monthly quota",
+      "enabled": true,
+      "conditionType": "USAGE_PERCENT_ABOVE",
+      "thresholdPercent": 90.0,
+      "consecutiveWindowCount": 2,
+      "quotaInterval": "ONE_MONTH",
+      "counterTypeList": ["CREDENTIAL_PLAN"],
+      "organizationCodes": ["partner-org"],
+      "consumerKeys": [],
+      "apiProxyNames": ["OrdersAPI"],
+      "apiProxyGroupNames": [],
+      "emailConnectionName": "corporate-smtp",
+      "mailSubject": "Quota almost used",
+      "mailContent": "A consumer has used most of its quota.",
+      "staticEmailList": ["ops@example.com"],
+      "recipientTypeList": ["STATIC", "ORGANIZATION"],
+      "notificationCount": 1,
+      "actionList": [],
+      "currentState": {
+        "state": "CONDITION_NOT_MET",
+        "matchedCounters": 12,
+        "metCounters": 0,
+        "snapshotAt": "2027-01-12T09:55:00Z"
+      },
+      "createdDate": "2027-01-05T08:00:00Z",
+      "lastModifiedDate": "2027-01-05T08:00:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc"]
+}
+```
+
+## Get Quota Alert {#get-quota-alert}
+
+Reads one quota alert. The answer is a valid body of [Replace Quota Alert](#replace-quota-alert).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/quota-alerts/{alertName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the alerts that belong to no project |
+| alertName | string | Yes | Name of the alert. Matched exactly, then after trimming |
+
+### Response (200 OK)
+
+The [quota alert object](#quota-alert-object), as one row of the list above, without the paging envelope.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName`: two alerts of the scope have the name |
+| 404 | resourceNotFound | No permission, or the project or the alert is unknown. `params.quotaAlert` carries the name |
+
+## List Counters {#list-counters}
+
+Lists the quota counters of the active windows that are in the scope of the alert: those that meet the condition first, then by usage. Nothing is notified.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/quota-alerts/{alertName}/counters
+```
+
+### Query Parameters
+
+`page` and `size`, as in [List Quota Alerts](#list-quota-alerts). At most 200 counters are read.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "consumer": "partner-a",
+      "counterType": "CREDENTIAL_PLAN",
+      "quotaInterval": "ONE_MONTH",
+      "consumed": 9300,
+      "limit": 10000,
+      "usagePercent": 93.0,
+      "windowEndsAt": 1738367999000,
+      "conditionMet": true
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| consumer | string | The subject of the counter by name: a consumer user name, or an organization, API proxy or project name, or `Global`. Absent when the name is not known |
+| counterType | string | The counter type |
+| quotaInterval | string | The interval of the window |
+| consumed | integer | Usage in the window |
+| limit | integer | Limit of the window |
+| usagePercent | number | Usage in percent |
+| windowEndsAt | integer | End of the window, in epoch milliseconds |
+| conditionMet | boolean | `true` when the counter meets the condition of the alert |
+
+For `AI_COST` counters, `consumed` and `limit` are in USD cents.
+
+## List History {#list-history}
+
+Lists the notifications the alert sent: the latest 100, newest first.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/quota-alerts/{alertName}/history
+```
+
+### Query Parameters
+
+`page` and `size`, as in [List Quota Alerts](#list-quota-alerts).
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "consumer": "partner-a",
+      "subjectText": "Quota almost used",
+      "messageText": "A consumer has used most of its quota.",
+      "recipientList": ["ops@example.com"],
+      "recipientDetailList": ["ops@example.com (STATIC)"],
+      "executedActionNameList": [],
+      "sentDate": "2027-01-11T10:00:00Z",
+      "lastSentDate": "2027-01-11T10:00:00Z",
+      "sentDateList": ["2027-01-11T10:00:00Z"],
+      "sentCount": 1
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| consumer | string | User name of the consumer the notification was about. Absent for a consumer outside the project |
+| subjectText | string | Subject that was sent |
+| messageText | string | Message that was sent |
+| recipientList | array of string | Recipients |
+| recipientDetailList | array of string | Recipients with the way they were resolved |
+| executedActionNameList | array of string | Names of the additional actions that ran |
+| sentDate | string | Time of the first notification of the window |
+| lastSentDate | string | Time of the last notification |
+| sentDateList | array of string | Times of every notification |
+| sentCount | integer | Number of notifications |
+
+A notification about a consumer outside the project keeps its dates, its count and the names of the alert's own executed actions only: the consumer, the recipients, the subject and the message are left out.
+
+## Create Quota Alert {#create-quota-alert}
+
+Creates a quota alert in the project. Nothing is evaluated or notified by the write.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/quota-alerts
+```
+
+### Request Body
+
+The [quota alert object](#quota-alert-object). `name` and `conditionType` are required.
+
+```json
+{
+  "name": "monthly-quota-90",
+  "conditionType": "USAGE_PERCENT_ABOVE",
+  "thresholdPercent": 90,
+  "quotaInterval": "ONE_MONTH",
+  "counterTypeList": ["CREDENTIAL_PLAN"],
+  "organizationCodes": ["partner-org"],
+  "emailConnectionName": "corporate-smtp",
+  "mailSubject": "Quota almost used",
+  "mailContent": "A consumer has used most of its quota.",
+  "staticEmailList": ["ops@example.com"],
+  "recipientTypeList": ["STATIC"],
+  "notificationCount": 1
+}
+```
+
+An organization, e-mail connection or LLM provider name is looked up in the project first and then in the Administration. Consumers, API proxies and API proxy groups are looked up in the project only.
+
+### Response (201 Created)
+
+The `Location` header points at the new alert. The body is the write envelope of the [Common Contract](/api-reference/apiops-common-contract#write-responses) with the stored alert in `result`; no deployment is involved, so there is no `runtimeDeployment`.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "name": "monthly-quota-90",
+    "enabled": true,
+    "conditionType": "USAGE_PERCENT_ABOVE",
+    "thresholdPercent": 90.0,
+    "consecutiveWindowCount": 2,
+    "quotaInterval": "ONE_MONTH",
+    "counterTypeList": ["CREDENTIAL_PLAN"],
+    "organizationCodes": ["partner-org"],
+    "emailConnectionName": "corporate-smtp",
+    "staticEmailList": ["ops@example.com"],
+    "recipientTypeList": ["STATIC"],
+    "notificationCount": 1,
+    "actionList": [],
+    "createdDate": "2027-01-12T10:00:00Z",
+    "lastModifiedDate": "2027-01-12T10:00:00Z"
+  }
+}
+```
+
+### Errors {#create-errors}
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = bodyRequired`: no body |
+| 400 | malformedRequest | `params.field = name`, `params.reason = required`: the name is blank |
+| 400 | malformedRequest | `params.field = name`, `params.reason = invalidName`: the name has a character a path cannot carry. `params.character` names it. See [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names) |
+| 400 | malformedRequest | `params.field = aiDimensionType`, `params.reason = unknownValue`: not `MODEL` or `PROVIDER`. `params.allowedValues` lists them |
+| 400 | malformedRequest | `params.field = staticEmailList`, `params.reason = invalidEmail`: an address is not in e-mail format. `params.value` carries it |
+| 400 | malformedRequest | `params.field = consecutiveWindowCount`, `params.reason = belowMinimum`: below `2`. `params.minimum` carries the limit |
+| 400 | malformedRequest | `params.reason = ambiguousName`: a referenced name matches two records of the nearest scope. `params.parameter` names the list |
+| 400 | unknownField | The body has a field the call does not know |
+| 400 | namerequired, conditiontyperequired, thresholdrequired, remainingrequired, aicostremainingmixed, notificationcountinvalid, reminderintervalrequired | A rule of the screen. `thresholdrequired`: `thresholdPercent` is missing for `USAGE_PERCENT_ABOVE` or `CONSECUTIVE_WINDOWS_ABOVE`. `remainingrequired`: `remainingCount` is missing for `REMAINING_COUNT_BELOW`. `aicostremainingmixed`: `REMAINING_COUNT_BELOW` mixes `AI_COST` with another counter type. `notificationcountinvalid`: below `1`. `reminderintervalrequired`: `notificationCount` is above `1` and `reminderIntervalMinutes` is missing or below `1` |
+| 400 | emailoractionrequired | The alert has no e-mail connection with a recipient source. A recipient source is `ORGANIZATION` or `ACCOUNT` in `recipientTypeList`, or `STATIC` with a non-empty `staticEmailList` (an empty `recipientTypeList` counts as `STATIC`) |
+| 404 | resourceNotFound | A referenced name is unknown. `params.reason` is `organizationNotFound`, `consumerNotFound`, `apiProxyNotFound`, `apiProxyGroupNotFound`, `connectionNotFound` or `llmProviderNotFound`, with `params.name` |
+| 409 | duplicateName | The scope already holds an alert of this name, compared after trimming |
+
+## Replace Quota Alert {#replace-quota-alert}
+
+Replaces a quota alert. Send the alert as [Get Quota Alert](#get-quota-alert) answers it, changed.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/quota-alerts/{alertName}
+```
+
+### Request Body
+
+The [quota alert object](#quota-alert-object). The body replaces every field it carries; a field left out takes the value of a new alert (`enabled` `true`, `consecutiveWindowCount` and `notificationCount` their defaults, lists empty, other fields empty). `actionList` and the dates are kept from the stored alert. A different `name` renames the alert.
+
+### Response (200 OK)
+
+The write envelope with the stored alert in `result`, as in [Create](#create-quota-alert).
+
+### Errors
+
+The errors of [Create](#create-errors) apply, with these differences:
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The alert is unknown (`params.quotaAlert`), or a referenced name is unknown (with `params.reason`) |
+| 409 | duplicateName | The new name is held by another alert of the scope |
+
+A new name that a path cannot carry answers `400 invalidName`. A name that is already stored keeps working.
+
+## Delete Quota Alert {#delete-quota-alert}
+
+Deletes a quota alert. Its notification history stays.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/quota-alerts/{alertName}
+```
+
+### Response (204 No Content)
+
+No body.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName` |
+| 404 | resourceNotFound | No permission, or the project or the alert is unknown |
+
+## Related Documentation
+
+- [Monitoring API](/api-reference/monitoring) - Shared rules of the monitoring calls
+- [Active Alerts](/api-reference/monitoring/active-alerts) - Quota alerts whose condition is met now
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope, error keys, paging
