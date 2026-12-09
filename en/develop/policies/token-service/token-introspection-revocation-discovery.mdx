@@ -1,150 +1,215 @@
 ---
 title: "Token Introspection, Revocation and Discovery"
-description: "You can inspect whether a token is still active, revoke tokens you have issued, and let clients discover the token endpoints and public keys through standards-based endpoints."
+description: "You can check whether a token is still valid, revoke tokens you have issued, and provide clients with standards-based discovery endpoints and public keys."
 ---
 
-In addition to issuing tokens, Apinizer exposes standards-based endpoints for inspecting, revoking and discovering tokens. These endpoints are available under both management modes: the **"Manage From This Policy"** prefix `/auth` and the **"Manage From ACL"** prefix `/credential`.
+Besides token acquisition, the token service offers four more endpoints: token introspection, token revocation, discovery metadata and public keys (JWKS). The endpoints exist in both management modes: the `/auth` prefix for **Manage From This Policy** and the `/credential` prefix for **Manage From ACL**. The endpoints run on the API Gateway.
 
-:::info[Where these endpoints run: API Gateway, not API Manager]
+| Path | Method | Authentication | Parameters |
+|---|---|---|---|
+| `/auth/introspect`, `/credential/introspect` | `POST` | Required | `token`, `token_type_hint` |
+| `/auth/revoke`, `/credential/revoke` | `POST` | Required | `token`, `token_type_hint` |
+| `/auth/.well-known/oauth-authorization-server`, `/credential/.well-known/oauth-authorization-server` | `GET` | Not required | None |
+| `/credential/.well-known/openid-configuration` | `GET` | Not required | None |
+| `/auth/.well-known/jwks.json`, `/credential/.well-known/jwks.json` | `GET` | Not required | None |
 
-Apinizer runs on two separate planes, and the token endpoints belong to the **API Gateway**:
+## Caller Authentication
 
-- **API Manager (control plane).** The administrative component where all configuration is made — API proxies, consumers, policies, settings. The Management API and APIops endpoints run here. The Manager is **not exposed to the outside world**; only administrators use it, to apply configuration changes. It is off the request hot path.
-- **API Gateway (data plane).** The high-performance runtime that processes every API request. The **token endpoints run here**, not on the Manager. They are **open to client access**: a client calls them to obtain a token and then uses that token to reach the proxied APIs. Because the Gateway carries production traffic, it is typically **placed behind a load balancer** and scaled horizontally.
+The introspection and revocation requests are sent with the `POST` method and an `application/x-www-form-urlencoded` body. The caller sends its identity in the `Authorization: Basic` header or in the `client_id` and `client_secret` body parameters.
 
-In short: configuration changes go to the Manager (APIops); token acquisition and API access go to the Gateway (token API). The two are deliberately separated — the Manager stays private and administrative, while the token API is reachable by clients.
+| Mode | `client_id` | `client_secret` |
+|---|---|---|
+| **Manage From This Policy** | The key of the API proxy (or API proxy group) | The secret key of the same record |
+| **Manage From ACL** | The client ID of the API client | The secret of the API client |
 
-:::
+A caller can introspect and revoke only its own tokens. A token of another API proxy or API client gets `active: false` on introspection. On revocation nothing changes and HTTP 200 returns.
 
-## Token Introspection
+## Token Introspection {#token-introspection}
 
-The introspection endpoint lets a client ask the gateway whether a token is still valid and, if so, returns information about it. It follows RFC 7662.
-
-| Mode | Endpoint |
-|------|----------|
-| Manage From This Policy | `https://yourApinizerAddress/auth/introspect` |
-| Manage From ACL | `https://yourApinizerAddress/credential/introspect` |
-
-The request is sent with the `POST` method and the `application/x-www-form-urlencoded` content type. The caller authenticates the same way as on the token endpoint: in the policy-managed mode with the application key and secret, in the ACL mode with the consumer's client identifier and secret — or, as of this version, an [API client](/en/admin/identity-management/credentials#api-clients)'s own client id and client secret.
+The introspection endpoint reports whether a token is valid. It follows RFC 7662.
 
 | Parameter | Description |
-|-----------|-------------|
-| `token` | The token value to inspect. Required. |
-| `token_type_hint` | Optional hint about which kind of token was sent: `access_token` or `refresh_token`. |
+|---|---|
+| `token` | The token to introspect. When empty, the response is `active: false`. |
+| `token_type_hint` | Optional. With `refresh_token`, an opaque token is first looked up as a refresh token. With other values, it is first looked up as an access token. |
 
-A valid, active token returns `active: true` together with its details. An unknown, expired, tampered or empty token returns only `active: false`, with no further detail. So does a token the gateway would refuse: one issued before its client's token cutoff, one whose client (or, for a delegated token, any client in the delegation chain) is suspended, disabled or outside its validity period, and — when [Revocation Strictness](/en/admin/identity-management/token-management-settings#revocation-strictness) is **Strict** — a JWT access token that was revoked with the revocation endpoint.
+```bash
+curl -X POST "https://gateway.example.com/credential/introspect" \
+  -u "<client-id>:<client-secret>" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "token=<access-token>"
+```
+
+Response for a valid token:
 
 ```json
 {
   "active": true,
   "scope": "read write",
-  "client_id": "your-client",
-  "username": "user1",
+  "client_id": "<client-id>",
+  "username": "<username>",
   "token_type": "Bearer",
   "iat": 1780404201,
   "exp": 1780407801,
-  "aud": "your-application-key"
+  "aud": "<audience>"
 }
 ```
 
-:::note
+| Field | Description |
+|---|---|
+| `active` | `true` when the token is valid. |
+| `scope` | The scope of the token. Omitted when there is no scope. |
+| `client_id` | For an opaque token, the client that got the token. For a JWT, the `iss` claim. |
+| `username` | For an opaque token, the user name or key of the token. For a JWT, the `sub` claim. |
+| `token_type` | `Bearer` for an access token, `refresh_token` for an opaque refresh token. |
+| `iat` | Issue time (Unix seconds). |
+| `exp` | Expiration time (Unix seconds). Omitted for an opaque token with **Token never expires** selected. |
+| `aud` | The audience of the token. A single value is returned as a string, several values as an array. |
 
-A caller can only inspect tokens that belong to it; a token issued for another application, consumer or [API client](/en/admin/identity-management/credentials#obtaining-a-token-with-an-api-client) is always reported as `active: false`, so token details are never leaked across clients.
+In these cases the response is only `{"active":false}`:
 
-:::
+- The token is unknown, expired, has an invalid signature or does not belong to the caller.
+- The JWT is signed with an algorithm other than the one selected in the JWT policy of the caller, or uses the `none` algorithm.
+- The JWT is a refresh token. A JWT refresh token cannot be used as an access token.
+- The gateway would refuse the token: the client of the token (for a delegated token, any client in the chain) is suspended, disabled or outside its validity period, or the token was issued before the token cutoff of the client.
+- With [Revocation Strictness](/en/admin/identity-management/token-management-settings#revocation-strictness) set to **Strict**, the JWT access token was revoked through the revocation endpoint, or the denylist could not be read.
+- An unexpected error happened during introspection.
 
-:::tip
+Introspection does not apply the checks specific to an API proxy (ACL, contracts). An opaque refresh token can be introspected with `token_type_hint=refresh_token`. Then `token_type` is `refresh_token`, and `iat` and `exp` belong to the refresh token.
 
-A refresh token is not a usable access token, so a refresh JWT is reported as `active: false` on introspection — matching how the gateway rejects it during request-time validation. Opaque refresh tokens can still be inspected with `token_type_hint=refresh_token`.
+## Token Revocation {#token-revocation}
 
-:::
+The revocation endpoint invalidates a token. It follows RFC 7009. The parameters are the same as for the introspection endpoint.
 
-## Token Revocation
+```bash
+curl -X POST "https://gateway.example.com/credential/revoke" \
+  -u "<client-id>:<client-secret>" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "token=<refresh-token>" \
+  --data-urlencode "token_type_hint=refresh_token"
+```
 
-The revocation endpoint lets a client invalidate a token it no longer needs. It follows RFC 7009.
+A successful request returns HTTP 200 with an empty body. A token that is unknown or does not belong to the caller also gets HTTP 200.
 
-| Mode | Endpoint |
-|------|----------|
-| Manage From This Policy | `https://yourApinizerAddress/auth/revoke` |
-| Manage From ACL | `https://yourApinizerAddress/credential/revoke` |
+The effect of revocation depends on the token type:
 
-The request is sent with the `POST` method and the `application/x-www-form-urlencoded` content type, with the same caller authentication as the introspection endpoint.
+| Token | Effect |
+|---|---|
+| OAuth2 (opaque) access or refresh token | The token record is deleted. The access and refresh tokens are kept in the same record, so both become invalid together. |
+| JWT refresh token | The digest of the token is written to a list for its remaining lifetime. This refresh token can no longer get a new token. A token without an `exp` claim stays in the list for 30 days. |
+| JWT access token, **Degraded** (default) | The request is accepted but has no effect. The token stays valid until it expires. |
+| JWT access token, **Strict** | The digest of the token is written to the denylist for its remaining lifetime. The gateway refuses the token, and introspection returns `active: false`. |
 
-| Parameter | Description |
-|-----------|-------------|
-| `token` | The token value to revoke. Required. |
-| `token_type_hint` | Optional hint: `access_token` or `refresh_token`. |
-
-A successful request returns an empty response with HTTP 200. Per the standard, an unknown token or a token belonging to another client also returns HTTP 200, so no information is leaked about which tokens exist.
-
-How revocation behaves depends on the token type:
-
-- For OAuth2 (opaque) tokens, the stored token is deleted. Because the access and refresh values are kept together, revoking either one invalidates both immediately.
-- For JWT tokens, revocation applies to the refresh token: a revoked refresh token can no longer be exchanged for a new token. A JWT access token is validated offline, so by default (Revocation Strictness **Degraded**) revoking it has no effect and it stays valid until its own short expiry. When [Revocation Strictness](/en/admin/identity-management/token-management-settings#revocation-strictness) is **Strict**, revoking a JWT access token also denies that token: the gateway rejects it and introspection reports it as `active: false` from then on. Where Strict is not enabled and immediate, per-token revocation is required, prefer OAuth2 (opaque) tokens.
+For the strictness setting, see [Revocation Strictness](/en/admin/identity-management/token-management-settings#revocation-strictness). If you need immediate per-token revocation and Strict is off, use OAuth2 (opaque) tokens.
 
 :::warning
 
-If the token store is temporarily unavailable, the revocation endpoint returns HTTP 503 instead of a false success, so the client knows the token was not revoked and can retry.
+When the token store cannot be reached, the revocation endpoint returns HTTP 503 `temporarily_unavailable`. The revocation was not performed. The client should retry the request.
 
 :::
 
-## Discovery Metadata
+## Introspection and Revocation Errors
 
-The discovery endpoint publishes the addresses of the token-related endpoints so that external clients can configure themselves automatically. It follows RFC 8414.
+| HTTP | `error` | Case |
+|---|---|---|
+| 400 | `invalid_request` | The method is not `POST`: "Only POST method is allowed!" |
+| 400 | `invalid_request` | `Content-Type` is not `application/x-www-form-urlencoded`. |
+| 400 | `invalid_request` | `client_id` is missing. |
+| 400 | `invalid_request` | The client identity is sent both in the `Authorization` header and in the body. |
+| 400 | `invalid_request` | The URL query has a sensitive parameter such as `token`, `client_id` or `client_secret`, and **Allow URL Parameters** is off in the policy or the API client. |
+| 401 | `invalid_client` | The `Authorization: Basic` header is malformed. |
+| 401 | `unauthorized_client` | **Manage From This Policy**: the secret key is wrong, or the record has no secret key. |
+| 401 | `invalid_client` | **Manage From ACL**: the client is unknown or unusable, or the secret is wrong. |
+| 503 | `temporarily_unavailable` | Revocation only: the token store cannot be reached. |
+
+The error response is JSON with the `error` and `error_description` fields.
+
+## Discovery Metadata {#discovery-metadata}
+
+The discovery endpoint publishes the addresses of the token service. External clients configure themselves with this document. It follows RFC 8414. The endpoint is public and needs no authentication. Only `GET` and `HEAD` are accepted. Other methods return HTTP 405.
 
 | Mode | Endpoint |
-|------|----------|
-| Manage From This Policy | `https://yourApinizerAddress/auth/.well-known/oauth-authorization-server` |
-| Manage From ACL | `https://yourApinizerAddress/credential/.well-known/oauth-authorization-server` |
+|---|---|
+| **Manage From This Policy** | `/auth/.well-known/oauth-authorization-server` |
+| **Manage From ACL** | `/credential/.well-known/oauth-authorization-server` |
 
-This endpoint is public and is reached with the `GET` method; it requires no authentication. It returns the token, introspection, revocation and public-key addresses, the JWT issuance addresses, and the supported grant types and client authentication methods.
+```bash
+curl "https://gateway.example.com/auth/.well-known/oauth-authorization-server"
+```
 
 ```json
 {
-  "issuer": "https://yourApinizerAddress/auth",
-  "token_endpoint": "https://yourApinizerAddress/auth/token",
-  "introspection_endpoint": "https://yourApinizerAddress/auth/introspect",
-  "revocation_endpoint": "https://yourApinizerAddress/auth/revoke",
-  "jwks_uri": "https://yourApinizerAddress/auth/.well-known/jwks.json",
+  "issuer": "https://gateway.example.com/auth",
+  "token_endpoint": "https://gateway.example.com/auth/token",
+  "apinizer_jwt_token_endpoint": "https://gateway.example.com/auth/jwt",
+  "apinizer_jwt_regenerate_endpoint": "https://gateway.example.com/auth/jwt/regenerate",
+  "introspection_endpoint": "https://gateway.example.com/auth/introspect",
+  "revocation_endpoint": "https://gateway.example.com/auth/revoke",
+  "jwks_uri": "https://gateway.example.com/auth/.well-known/jwks.json",
   "grant_types_supported": ["client_credentials", "password", "refresh_token"],
   "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
 }
 ```
 
-:::info
+| Field | Description |
+|---|---|
+| `issuer` | The address the request came to, with the prefix (`/auth` or `/credential`). |
+| `token_endpoint` | The OAuth2 token endpoint. |
+| `apinizer_jwt_token_endpoint` | The JWT acquisition endpoint. An Apinizer-specific field. |
+| `apinizer_jwt_regenerate_endpoint` | The JWT regeneration endpoint. An Apinizer-specific field. |
+| `introspection_endpoint` | The introspection endpoint. |
+| `revocation_endpoint` | The revocation endpoint. |
+| `jwks_uri` | The public key endpoint. |
+| `grant_types_supported` | The supported grant types. |
+| `token_endpoint_auth_methods_supported` | The client authentication methods. |
 
-When Apinizer runs behind a load balancer or ingress that terminates TLS, the advertised addresses are derived from the forwarded protocol and host headers, so make sure the ingress or proxy sends the `X-Forwarded-Proto` and `X-Forwarded-Host` headers (and the port, if it is not the default). If a header is missing, Apinizer uses the scheme, host and port of the configured access URL. The address never contains user information. This keeps the published addresses pointing at the external address clients actually use.
+When the `issuer` of the document equals the configured access address of the environment, the browser login fields are added: `authorization_endpoint`, `code` in `response_types_supported`, `authorization_code` in `grant_types_supported`, `none` in `token_endpoint_auth_methods_supported`, `code_challenge_methods_supported` (`S256`) and `authorization_response_iss_parameter_supported`. The `/credential` document also gets `registration_endpoint` and `client_id_metadata_document_supported` when the gateway allows them. See [Browser Login](/en/develop/policies/token-service/overview#browser-login).
 
-:::
+### The openid-configuration Document
 
-:::note
+The `/credential/.well-known/openid-configuration` address is for standard MCP clients. It exists only in the `/credential` family. In this document:
 
-When the access URL of the environment is defined, the metadata also contains `authorization_endpoint`, `code_challenge_methods_supported`, the `authorization_code` grant and the `none` client authentication method. The canonical RFC 8414 address has the form `https://yourApinizerAddress/.well-known/oauth-authorization-server/auth` and `.../credential`. The `issuer` value at this address equals the configured issuer exactly. The `/credential/.well-known/openid-configuration` address keeps working. See [Token Service](/en/develop/policies/token-service/overview#browser-login).
+- `issuer` comes from the configured access address of the environment. Without an access address, the address of the request is used.
+- `grant_types_supported` contains `client_credentials` and `urn:ietf:params:oauth:grant-type:token-exchange`.
+- The `response_types_supported` field is always present. Without a configured access address, it is an empty array.
+- When the access address is configured, the browser login fields are added.
 
-:::
+### Addresses Behind a Load Balancer
 
-## Public Keys
+When Apinizer runs behind a load balancer or an ingress that terminates TLS, the published addresses come from the `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Without these headers, the `proto` and `host` values of the first element of the RFC 7239 `Forwarded` header are read. When `X-Forwarded-Proto` is missing and the access address of the environment names the host and port of the request, the scheme, host and port of the access address are used. The address never contains user information.
 
-The public-key endpoint publishes the public part of the signing key, so that external systems can verify the signature of Apinizer-issued JWT tokens offline, without calling Apinizer for each request.
+## Public Keys (JWKS) {#public-keys}
+
+The JWKS endpoint publishes the public part of the JWT signing key. External systems validate the signature of JWTs issued by Apinizer offline with this key. The endpoint is public and accepts only `GET` and `HEAD`.
 
 | Mode | Endpoint |
-|------|----------|
-| Manage From This Policy | `https://yourApinizerAddress/auth/.well-known/jwks.json` |
-| Manage From ACL | `https://yourApinizerAddress/credential/.well-known/jwks.json` |
+|---|---|
+| **Manage From This Policy** | `/auth/.well-known/jwks.json` |
+| **Manage From ACL** | `/credential/.well-known/jwks.json` |
 
-This endpoint is public and is reached with the `GET` method. Only the public part of the key is published; the private key is never exposed. The key identifier in the response matches the key identifier carried in the header of the issued JWT tokens, so verifiers can select the correct key.
+```bash
+curl "https://gateway.example.com/credential/.well-known/jwks.json"
+```
+
+- Both prefixes return the same key: the RSA key of the environment.
+- The response has only the public key. The private key parameters are never written to the response.
+- The `kid` in the response is the same as the `kid` in the header of the JWTs Apinizer issues.
+- When the environment settings are not loaded yet, the response is `{"keys":[]}`.
+
+Opaque OAuth2 tokens have no public key. Check them with the introspection endpoint.
 
 :::note
 
-This endpoint is meaningful for JWT tokens only. OAuth2 (opaque) tokens have no public key; use the introspection endpoint to check them.
+In JWTs taken from the `/auth/jwt` and `/credential/jwt` endpoints, the `iss` claim is the identity of the client, not the `issuer` value of the metadata. When you validate the JWT in an external system, do not compare `iss` with the `issuer` of the metadata.
 
 :::
 
 ## Related Pages
 
+- [Token Service](/en/develop/policies/token-service/overview)
 - [Token Acquisition Methods](/en/develop/policies/token-service/token-acquisition-methods)
 - [Token Management Settings](/en/admin/identity-management/token-management-settings)
-- [Token Service Frequently Asked Questions](/en/develop/policies/token-service/token-faq)
-- [Gateway Token Endpoints — Introspection](/api-reference/token-service/introspection)
-- [Gateway Token Endpoints — Revocation](/api-reference/token-service/revocation)
-- [Gateway Token Endpoints — Discovery & JWKS](/api-reference/token-service/discovery)
+- [Token FAQ](/en/develop/policies/token-service/token-faq)
+- [Gateway Token Endpoints: Introspection](/api-reference/token-service/introspection)
+- [Gateway Token Endpoints: Revocation](/api-reference/token-service/revocation)
+- [Gateway Token Endpoints: Discovery and JWKS](/api-reference/token-service/discovery)

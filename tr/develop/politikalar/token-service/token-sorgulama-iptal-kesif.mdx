@@ -3,148 +3,213 @@ title: "Token Sorgulama, İptali ve Keşif"
 description: "Verilen bir token'ın halen geçerli olup olmadığını sorgulayabilir, çıkardığınız token'ları iptal edebilir ve istemcilere standartlara dayalı keşif uç noktaları ve genel anahtarlar sunabilirsiniz."
 ---
 
-Token üretiminin yanı sıra, Apinizer standartlara dayalı uç noktalar sunarak token'ların sorgulanması, iptal edilmesi ve bulunabilirliğini sağlar. Bu uç noktalar her iki yönetim modunda da kullanılabilir: **"Bu Politikadan Yönet"** (`/auth` öneki) ve **"ACL'den Yönet"** (`/credential` öneki).
+Token servisi, token almanın yanında dört uç nokta daha sunar: token sorgulama (introspection), token iptali (revocation), keşif meta verisi ve genel anahtarlar (JWKS). Uç noktalar iki yönetim modunda da vardır: **Bu Politikadan Yönet** için `/auth` öneki, **ACL'den Yönet** için `/credential` öneki. Uç noktalar API Gateway'de çalışır.
 
-:::info[Bu uç noktalar nerede çalışır: API Manager'da değil, API Gateway'de]
+| Yol | Metot | Kimlik doğrulama | Parametreler |
+|---|---|---|---|
+| `/auth/introspect`, `/credential/introspect` | `POST` | Gerekir | `token`, `token_type_hint` |
+| `/auth/revoke`, `/credential/revoke` | `POST` | Gerekir | `token`, `token_type_hint` |
+| `/auth/.well-known/oauth-authorization-server`, `/credential/.well-known/oauth-authorization-server` | `GET` | Gerekmez | Yok |
+| `/credential/.well-known/openid-configuration` | `GET` | Gerekmez | Yok |
+| `/auth/.well-known/jwks.json`, `/credential/.well-known/jwks.json` | `GET` | Gerekmez | Yok |
 
-Apinizer iki ayrı düzlemde çalışır ve token uç noktaları **API Gateway**'e aittir:
+## Çağıranın Kimlik Doğrulaması
 
-- **API Manager (yönetim/kontrol düzlemi).** Tüm yapılandırmanın yapıldığı yönetimsel bileşen — API proxy'leri, tüketiciler, politikalar, ayarlar. Management API ve APIops uç noktaları burada çalışır. Manager **dışarıya açılmaz**; yalnızca yöneticiler yapılandırma değişikliği için kullanır ve istek sıcak yolunda (hot path) değildir.
-- **API Gateway (veri düzlemi).** Her API isteğini işleyen yüksek performanslı çalışma zamanı. **Token uç noktaları burada çalışır**, Manager'da değil. **İstemci erişimine açıktır**: istemci token almak için bunları çağırır, sonra o token ile proxy'lenen API'lere erişir. Gateway üretim trafiğini taşıdığından genellikle **bir yük dengeleyici (load balancer) arkasına** konur ve yatay ölçeklenir.
+Sorgulama ve iptal isteği `POST` metoduyla ve `application/x-www-form-urlencoded` gövdeyle gönderilir. Çağıran kendi kimliğini `Authorization: Basic` başlığında veya gövdedeki `client_id` ve `client_secret` parametrelerinde gönderir.
 
-Kısaca: yapılandırma değişiklikleri Manager'a (APIops) gider; token alma ve API erişimi Gateway'e (token API) gider. İkisi bilinçli olarak ayrılmıştır — Manager özel ve yönetimsel kalır, token API ise istemciler tarafından erişilebilir.
+| Mod | `client_id` | `client_secret` |
+|---|---|---|
+| **Bu Politikadan Yönet** | API Proxy'nin (veya API Proxy Grubunun) anahtarı | Aynı kaydın gizli anahtarı |
+| **ACL'den Yönet** | API istemcisinin client ID değeri | API istemcisinin secret değeri |
 
-:::
+Çağıran yalnız kendisine ait token'ları sorgulayabilir ve iptal edebilir. Başka bir API Proxy'ye veya API istemcisine ait token sorgulamada `active: false` döner, iptalde ise hiçbir şey değişmez ve HTTP 200 döner.
 
-## Token Sorgulama
+## Token Sorgulama {#token-sorgulama}
 
-Sorgulama uç noktası, bir istemcinin bir token'ın helen geçerli olup olmadığını öğrenmesini sağlar ve geçerliyse token hakkında bilgi döndürür. RFC 7662'yi izler.
-
-| Mod | Uç Nokta |
-|-----|---------|
-| Bu Politikadan Yönet | `https://apinizerErişimAdresiniz/auth/introspect` |
-| ACL'den Yönet | `https://apinizerErişimAdresiniz/credential/introspect` |
-
-İstek `POST` metodu ile `application/x-www-form-urlencoded` içerik türü kullanılarak gönderilir. Çağrı yapan taraf, token uç noktasıyla aynı şekilde kimlik doğrulaması yapar: poliçe yönetim modunda uygulama anahtarı ve gizli anahtarı ile, ACL modunda tüketicinin istemci tanımlayıcısı ve gizli anahtarı ile.
+Sorgulama uç noktası bir token'ın geçerli olup olmadığını bildirir. RFC 7662'yi izler.
 
 | Parametre | Açıklama |
-|-----------|----------|
-| `token` | Sorgulanacak token değeri. Zorunlu. |
-| `token_type_hint` | Gönderilen token türü hakkında isteğe bağlı ipucu: `access_token` veya `refresh_token`. |
+|---|---|
+| `token` | Sorgulanacak token. Boşsa yanıt `active: false` olur. |
+| `token_type_hint` | İsteğe bağlı. `refresh_token` gönderilirse opaque token önce yenileme token'ı olarak aranır. Diğer değerlerde önce erişim token'ı olarak aranır. |
 
-Geçerli ve aktif bir token `active: true` ile birlikte ayrıntılarını döndürür. Bilinmeyen, süresi dolmuş, kurcalanmış veya boş bir token yalnızca `active: false` döndürür, başka bilgi vermez. Ağ geçidinin reddedeceği bir token da aynı yanıtı alır: istemcisinin token kesim zamanından önce çıkarılmış bir token, istemcisi (devredilmiş token için devir zincirindeki herhangi bir istemci) askıya alınmış, devre dışı bırakılmış veya geçerlilik süresi dışında olan bir token ve — [Token İptali Katılık Ayarı](/tr/admin/identity-management/token-yonetim-ayarlari#token-iptali-katilik-ayari) **Strict** iken — iptal uç noktasıyla iptal edilmiş bir JWT erişim token'ı.
+```bash
+curl -X POST "https://gateway.example.com/credential/introspect" \
+  -u "<client-id>:<client-secret>" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "token=<access-token>"
+```
+
+Geçerli bir token için yanıt:
 
 ```json
 {
   "active": true,
   "scope": "read write",
-  "client_id": "your-client",
-  "username": "user1",
+  "client_id": "<client-id>",
+  "username": "<username>",
   "token_type": "Bearer",
   "iat": 1780404201,
   "exp": 1780407801,
-  "aud": "your-application-key"
+  "aud": "<audience>"
 }
 ```
 
-:::note
+| Alan | Açıklama |
+|---|---|
+| `active` | Token geçerliyse `true`. |
+| `scope` | Token'ın scope değeri. Scope yoksa alan yer almaz. |
+| `client_id` | Opaque token'da token'ı alan istemci, JWT'de `iss` claim'i. |
+| `username` | Opaque token'da token'ın kullanıcı adı veya anahtarı, JWT'de `sub` claim'i. |
+| `token_type` | Erişim token'ı için `Bearer`, opaque yenileme token'ı için `refresh_token`. |
+| `iat` | Düzenlenme zamanı (Unix saniye). |
+| `exp` | Son kullanma zamanı (Unix saniye). **Token Ölümsüz Olsun** seçili opaque token'da yer almaz. |
+| `aud` | Token'ın audience değeri. Tek değerse metin, birden çoksa dizi olarak döner. |
 
-Bir çağrı yapan taraf yalnızca kendisine ait olan token'ları sorgulayabilir; başka bir uygulama, tüketici veya [API istemcisi](/tr/admin/identity-management/kimlik-bilgileri#api-istemcisi-ile-token-alma) için çıkarılan bir token her zaman `active: false` olarak bildirilir, böylece token ayrıntıları istemciler arasında sızıntıya uğramaz.
+Şu durumlarda yanıt yalnız `{"active":false}` olur:
 
-:::
+- Token bilinmiyor, süresi dolmuş, imzası geçersiz veya çağırana ait değil.
+- JWT, çağıranın JWT politikasında seçili imza algoritmasından farklı bir algoritmayla imzalanmış ya da `none` algoritmasını kullanıyor.
+- JWT bir yenileme token'ı. JWT yenileme token'ı erişim token'ı olarak kullanılamaz.
+- Gateway token'ı reddedecek: token'ın istemcisi (yetki devri token'ında zincirdeki herhangi bir istemci) askıya alınmış, devre dışı ya da geçerlilik süresi dışında, veya token istemcinin token kesim zamanından önce üretilmiş.
+- [Token İptali Katılık Ayarı](/tr/admin/identity-management/token-yonetim-ayarlari#token-iptali-katilik-ayari) **Strict** iken JWT erişim token'ı iptal uç noktasıyla iptal edilmiş, ya da iptal listesi okunamadı.
+- Sorgulama sırasında beklenmeyen bir hata oluştu.
 
-:::tip
+Sorgulama, API Proxy'ye özgü kontrolleri (ACL, sözleşmeler) uygulamaz. Opaque yenileme token'ı `token_type_hint=refresh_token` ile sorgulanabilir. Bu durumda `token_type` değeri `refresh_token`, `iat` ve `exp` değerleri yenileme token'ına aittir.
 
-Yenileme token'ı kullanılabilir bir erişim token'ı değildir, bu nedenle bir JWT yenileme token'ı sorgulamada `active: false` olarak bildirilir. Bu, ağ geçidinin istek zamanı doğrulaması sırasında reddetmesinin tutarlı olmasını sağlar. Opak yenileme token'ları yine de `token_type_hint=refresh_token` ile sorgulanabilir.
+## Token İptali {#token-iptali}
 
-:::
+İptal uç noktası bir token'ı geçersiz kılar. RFC 7009'u izler. Parametreler sorgulama uç noktasıyla aynıdır.
 
-## Token İptali
+```bash
+curl -X POST "https://gateway.example.com/credential/revoke" \
+  -u "<client-id>:<client-secret>" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "token=<refresh-token>" \
+  --data-urlencode "token_type_hint=refresh_token"
+```
 
-İptal uç noktası, bir istemcinin artık gerekli olmayan bir token'ı geçersiz kılmasını sağlar. RFC 7009'u izler.
+Başarılı istek HTTP 200 ve boş gövde döndürür. Bilinmeyen veya çağırana ait olmayan token için de HTTP 200 döner.
 
-| Mod | Uç Nokta |
-|-----|---------|
-| Bu Politikadan Yönet | `https://apinizerErişimAdresiniz/auth/revoke` |
-| ACL'den Yönet | `https://apinizerErişimAdresiniz/credential/revoke` |
+İptalin etkisi token türüne bağlıdır:
 
-İstek `POST` metodu ile `application/x-www-form-urlencoded` içerik türü kullanılarak gönderilir ve sorgulama uç noktasıyla aynı çağrı yapan kimlik doğrulamasını kullanır.
+| Token | Etki |
+|---|---|
+| OAuth2 (opaque) erişim veya yenileme token'ı | Token kaydı silinir. Erişim ve yenileme token'ı aynı kayıtta tutulduğu için ikisi birlikte geçersiz olur. |
+| JWT yenileme token'ı | Token'ın özeti kalan ömrü boyunca bir listeye yazılır. Bu yenileme token'ıyla yeni token alınamaz. `exp` claim'i olmayan token 30 gün listede kalır. |
+| JWT erişim token'ı, **Degraded** (varsayılan) | İstek kabul edilir ama etkisi yoktur. Token kendi süresi dolana kadar geçerli kalır. |
+| JWT erişim token'ı, **Strict** | Token'ın özeti kalan ömrü boyunca iptal listesine yazılır. Gateway token'ı reddeder ve sorgulama `active: false` döner. |
 
-| Parametre | Açıklama |
-|-----------|----------|
-| `token` | İptal edilecek token değeri. Zorunlu. |
-| `token_type_hint` | İsteğe bağlı ipucu: `access_token` veya `refresh_token`. |
-
-Başarılı bir istek HTTP 200 ile boş yanıt döndürür. Standarda göre, bilinmeyen bir token veya başka bir istemciye ait bir token da HTTP 200 döndürür, böylece hangi token'ların var olduğu hakkında bilgi sızıntısı önlenir.
-
-İptal davranışı token türüne bağlıdır:
-
-- OAuth2 (opak) token'ları için saklanan token silinir. Erişim ve yenileme değerleri birlikte tutulduğundan, ikisinden birinin iptal edilmesi her ikisini de hemen geçersiz kılar.
-- JWT token'ları için iptal yenileme token'ına uygulanır: iptal edilmiş bir yenileme token'ı yeni bir token için değiştirilemez. JWT erişim token'ı çevrimdışı olarak doğrulandığı için, varsayılan olarak (Token İptali Katılık Ayarı **Degraded**) iptal etmenin bir etkisi yoktur ve token kendi kısa süresi dolana kadar geçerli kalır. [Token İptali Katılık Ayarı](/tr/admin/identity-management/token-yonetim-ayarlari#token-iptali-katilik-ayari) **Strict** olduğunda JWT erişim token'ını iptal etmek o token'ı ayrıca reddeder: ağ geçidi onu reddeder ve sorgulama bundan sonra `active: false` bildirir. Strict açık değilse ve anında, token başına iptal gerekiyorsa OAuth2 (opak) token'larını tercih edin.
+Katılık ayarı için bkz. [Token İptali Katılık Ayarı](/tr/admin/identity-management/token-yonetim-ayarlari#token-iptali-katilik-ayari). Hemen etkili, token bazında iptal gerekiyorsa ve Strict kapalıysa OAuth2 (opaque) token kullanın.
 
 :::warning
 
-Token deposu geçici olarak kullanılamıyorsa, iptal uç noktası yanlış bir başarı yerine HTTP 503 döndürür, böylece istemci token'ın iptal edilmediğini bilir ve yeniden deneyebilir.
+Token deposuna o anda erişilemiyorsa iptal uç noktası HTTP 503 `temporarily_unavailable` döner. İptal yapılmamıştır. İstemci isteği yeniden denemelidir.
 
 :::
 
-## Keşif Metadata
+## Sorgulama ve İptal Hataları
 
-Keşif uç noktası, token ile ilgili uç noktaların adreslerini yayınlayarak dış istemcilerin kendilerini otomatik olarak yapılandırmasını sağlar. RFC 8414'ü izler.
+| HTTP | `error` | Durum |
+|---|---|---|
+| 400 | `invalid_request` | Metot `POST` değil: "Only POST method is allowed!" |
+| 400 | `invalid_request` | `Content-Type` `application/x-www-form-urlencoded` değil. |
+| 400 | `invalid_request` | `client_id` yok. |
+| 400 | `invalid_request` | İstemci kimliği hem `Authorization` başlığında hem gövdede gönderilmiş. |
+| 400 | `invalid_request` | URL sorgusunda `token`, `client_id`, `client_secret` gibi hassas bir parametre var ve politikada ya da API istemcisinde **URL Parametrelerine İzin Ver** kapalı. |
+| 401 | `invalid_client` | `Authorization: Basic` başlığı bozuk. |
+| 401 | `unauthorized_client` | **Bu Politikadan Yönet**: gizli anahtar yanlış veya kayıtta gizli anahtar tanımlı değil. |
+| 401 | `invalid_client` | **ACL'den Yönet**: istemci bilinmiyor, kullanılamıyor veya secret yanlış. |
+| 503 | `temporarily_unavailable` | Yalnız iptal: token deposuna erişilemiyor. |
 
-| Mod | Uç Nokta |
-|-----|---------|
-| Bu Politikadan Yönet | `https://apinizerErişimAdresiniz/auth/.well-known/oauth-authorization-server` |
-| ACL'den Yönet | `https://apinizerErişimAdresiniz/credential/.well-known/oauth-authorization-server` |
+Hata yanıtı `error` ve `error_description` alanlarını içeren JSON'dur.
 
-Bu uç nokta herkese açıktır ve `GET` metodu ile erişilir; kimlik doğrulama gerekmez. Token, sorgulama, iptal ve genel anahtar adreslerini, JWT çıkarma adreslerini, desteklenen izin türlerini ve istemci kimlik doğrulama yöntemlerini döndürür.
+## Keşif Meta Verisi {#keşif-metadata}
+
+Keşif uç noktası token servisinin adreslerini yayınlar. Dış istemciler kendilerini bu belgeyle yapılandırır. RFC 8414'ü izler. Uç nokta herkese açıktır ve kimlik doğrulama istemez. Yalnız `GET` ve `HEAD` kabul edilir. Diğer metotlar HTTP 405 döner.
+
+| Mod | Uç nokta |
+|---|---|
+| **Bu Politikadan Yönet** | `/auth/.well-known/oauth-authorization-server` |
+| **ACL'den Yönet** | `/credential/.well-known/oauth-authorization-server` |
+
+```bash
+curl "https://gateway.example.com/auth/.well-known/oauth-authorization-server"
+```
 
 ```json
 {
-  "issuer": "https://apinizerErişimAdresiniz/auth",
-  "token_endpoint": "https://apinizerErişimAdresiniz/auth/token",
-  "introspection_endpoint": "https://apinizerErişimAdresiniz/auth/introspect",
-  "revocation_endpoint": "https://apinizerErişimAdresiniz/auth/revoke",
-  "jwks_uri": "https://apinizerErişimAdresiniz/auth/.well-known/jwks.json",
+  "issuer": "https://gateway.example.com/auth",
+  "token_endpoint": "https://gateway.example.com/auth/token",
+  "apinizer_jwt_token_endpoint": "https://gateway.example.com/auth/jwt",
+  "apinizer_jwt_regenerate_endpoint": "https://gateway.example.com/auth/jwt/regenerate",
+  "introspection_endpoint": "https://gateway.example.com/auth/introspect",
+  "revocation_endpoint": "https://gateway.example.com/auth/revoke",
+  "jwks_uri": "https://gateway.example.com/auth/.well-known/jwks.json",
   "grant_types_supported": ["client_credentials", "password", "refresh_token"],
   "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
 }
 ```
 
-:::info
+| Alan | Açıklama |
+|---|---|
+| `issuer` | İsteğin geldiği adres ile önek (`/auth` veya `/credential`). |
+| `token_endpoint` | OAuth2 token uç noktası. |
+| `apinizer_jwt_token_endpoint` | JWT alma uç noktası. Apinizer'a özgü alandır. |
+| `apinizer_jwt_regenerate_endpoint` | JWT yeniden üretme uç noktası. Apinizer'a özgü alandır. |
+| `introspection_endpoint` | Sorgulama uç noktası. |
+| `revocation_endpoint` | İptal uç noktası. |
+| `jwks_uri` | Genel anahtar uç noktası. |
+| `grant_types_supported` | Desteklenen grant türleri. |
+| `token_endpoint_auth_methods_supported` | İstemci kimlik doğrulama yöntemleri. |
 
-Apinizer bir yük dengeleyici veya TLS'yi sonlandıran giriş sunucusunun arkasında çalıştığında, yayınlanan adresler iletilen protokol ve ana bilgisayar başlıklarından türetilir, bu nedenle giriş sunucusunun veya vekil sunucunun `X-Forwarded-Proto` ve `X-Forwarded-Host` başlıklarını (varsayılan değilse portu da) göndermesini sağlayın. Bir başlık yoksa Apinizer, yapılandırılmış erişim adresinin şemasını, ana bilgisayarını ve portunu kullanır. Adreste kullanıcı bilgisi hiçbir zaman yer almaz. Bu, yayınlanan adreslerin istemcilerin gerçekte kullandığı dış adresi göstermesini tutar.
+Belgedeki `issuer` değeri ortamın yapılandırılmış erişim adresiyle aynıysa belgeye tarayıcı ile giriş alanları da eklenir: `authorization_endpoint`, `response_types_supported` içinde `code`, `grant_types_supported` içinde `authorization_code`, `token_endpoint_auth_methods_supported` içinde `none`, `code_challenge_methods_supported` (`S256`) ve `authorization_response_iss_parameter_supported`. `/credential` belgesine ayrıca, gateway buna izin verdiğinde `registration_endpoint` ve `client_id_metadata_document_supported` eklenir. Bkz. [Tarayıcı ile Giriş](/tr/develop/politikalar/token-service/genel-bakis#tarayici-ile-giris).
 
-:::
+### openid-configuration Belgesi
+
+`/credential/.well-known/openid-configuration` adresi standart MCP istemcileri içindir. Yalnız `/credential` ailesinde vardır. Bu belgede:
+
+- `issuer` ortamın yapılandırılmış erişim adresinden gelir. Erişim adresi yoksa isteğin adresi kullanılır.
+- `grant_types_supported` değeri `client_credentials` ve `urn:ietf:params:oauth:grant-type:token-exchange` içerir.
+- `response_types_supported` alanı her zaman yer alır. Erişim adresi tanımlı değilse boş bir dizidir.
+- Erişim adresi tanımlıysa tarayıcı ile giriş alanları eklenir.
+
+### Yük Dengeleyici Arkasında Adresler
+
+Apinizer bir yük dengeleyici veya TLS sonlandıran bir ingress arkasındaysa yayınlanan adresler `X-Forwarded-Proto` ve `X-Forwarded-Host` başlıklarından türetilir. Bu başlıklar yoksa RFC 7239 `Forwarded` başlığının ilk öğesindeki `proto` ve `host` değerleri okunur. `X-Forwarded-Proto` yoksa ve ortamın erişim adresi isteğin host ve portunu taşıyorsa erişim adresinin şeması, host'u ve portu kullanılır. Adreste kullanıcı bilgisi yer almaz.
+
+## Genel Anahtarlar (JWKS) {#genel-anahtarlar}
+
+JWKS uç noktası JWT imza anahtarının genel bölümünü yayınlar. Dış sistemler Apinizer'ın ürettiği JWT'lerin imzasını bu anahtarla çevrimdışı doğrular. Uç nokta herkese açıktır ve yalnız `GET` ile `HEAD` kabul eder.
+
+| Mod | Uç nokta |
+|---|---|
+| **Bu Politikadan Yönet** | `/auth/.well-known/jwks.json` |
+| **ACL'den Yönet** | `/credential/.well-known/jwks.json` |
+
+```bash
+curl "https://gateway.example.com/credential/.well-known/jwks.json"
+```
+
+- İki önek de aynı anahtarı döndürür: ortamın RSA anahtarı.
+- Yanıtta yalnız genel anahtar bulunur. Özel anahtar parametreleri yanıta yazılmaz.
+- Yanıttaki `kid` değeri, Apinizer'ın ürettiği JWT'lerin başlığındaki `kid` ile aynıdır.
+- Ortam ayarları henüz yüklenmemişse yanıt `{"keys":[]}` olur.
+
+Opaque OAuth2 token'larının genel anahtarı yoktur. Bu token'ları sorgulama uç noktasıyla kontrol edin.
 
 :::note
 
-Ortamın erişim URL'si tanımlı olduğunda (`authorization_endpoint`, `code_challenge_methods_supported`, `authorization_code` grant'ı ve `none` istemci doğrulama yöntemi) meta veri bu alanları da içerir. Kanonik RFC 8414 adresi `https://apinizerErişimAdresiniz/.well-known/oauth-authorization-server/auth` ve `.../credential` biçimindedir. Bu adresin `issuer` değeri yapılandırılmış issuer ile birebir aynıdır. `/credential/.well-known/openid-configuration` adresi de çalışmaya devam eder. Bkz. [Token Servisi](/tr/develop/politikalar/token-service/genel-bakis#tarayici-ile-giris).
-
-:::
-
-## Genel Anahtarlar
-
-Genel anahtar uç noktası, imza anahtarının genel bölümünü yayınlayarak, dış sistemlerin Apinizer tarafından verilen JWT token'larının imzasını her istek için Apinizer'ı aramadan çevrimdışı olarak doğrulamasını sağlar.
-
-| Mod | Uç Nokta |
-|-----|---------|
-| Bu Politikadan Yönet | `https://apinizerErişimAdresiniz/auth/.well-known/jwks.json` |
-| ACL'den Yönet | `https://apinizerErişimAdresiniz/credential/.well-known/jwks.json` |
-
-Bu uç nokta herkese açıktır ve `GET` metodu ile erişilir. Yalnızca anahtarın genel bölümü yayınlanır; özel anahtar hiçbir zaman açıklanmaz. Yanıttaki anahtar tanımlayıcısı, verilen JWT token'larının başlığında taşınan anahtar tanımlayıcısı ile eşleşir, böylece doğrulayıcılar doğru anahtarı seçebilir.
-
-:::note
-
-Bu uç nokta yalnızca JWT token'ları için anlamlıdır. OAuth2 (opak) token'larının genel anahtarı yoktur; bunları kontrol etmek için sorgulama uç noktasını kullanın.
+`/auth/jwt` ve `/credential/jwt` uç noktalarından alınan JWT'lerde `iss` claim'i istemcinin kimliğidir, meta verideki `issuer` değeri değildir. JWT'yi dış sistemde doğrularken `iss` değerini meta verideki `issuer` ile karşılaştırmayın.
 
 :::
 
 ## İlgili Sayfalar
 
+- [Token Servisi](/tr/develop/politikalar/token-service/genel-bakis)
 - [Token Alma Yöntemleri](/tr/develop/politikalar/token-service/token-alma-yontemleri)
 - [Token Yönetim Ayarları](/tr/admin/identity-management/token-yonetim-ayarlari)
-- [Token Servisi Sıkça Sorulan Sorular](/tr/develop/politikalar/token-service/token-sss)
-- [Gateway Token Uç Noktaları — Introspection](/api-reference/token-service/introspection)
-- [Gateway Token Uç Noktaları — Revocation](/api-reference/token-service/revocation)
-- [Gateway Token Uç Noktaları — Discovery & JWKS](/api-reference/token-service/discovery)
+- [Token'lar ile İlgili Sık Sorulan Sorular](/tr/develop/politikalar/token-service/token-sss)
+- [Gateway Token Uç Noktaları: Introspection](/api-reference/token-service/introspection)
+- [Gateway Token Uç Noktaları: Revocation](/api-reference/token-service/revocation)
+- [Gateway Token Uç Noktaları: Discovery ve JWKS](/api-reference/token-service/discovery)
