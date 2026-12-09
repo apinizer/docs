@@ -1281,6 +1281,7 @@ const sidebars: SidebarsConfig = {
           "collapsed": true,
           "collapsible": true,
           "items": [
+            "tutorials/ai-proxy-scenarios/llm-gateway-virtual-key-and-token-limit",
             "tutorials/ai-proxy-scenarios/mcp-gateway-keycloak-oauth-sign-in",
             "tutorials/ai-proxy-scenarios/mcp-gateway-browser-sign-in",
             "tutorials/ai-proxy-scenarios/mcp-gateway-delegated-user",

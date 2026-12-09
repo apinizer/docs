@@ -1279,6 +1279,7 @@ const sidebars: SidebarsConfig = {
           "collapsed": true,
           "collapsible": true,
           "items": [
+            "tutorials/ai-proxy-senaryolari/llm-gateway-virtual-key-ve-token-limiti",
             "tutorials/ai-proxy-senaryolari/rag-embedding-provider-ve-vector-db",
             "tutorials/ai-proxy-senaryolari/knowledge-base-olusturma-ve-indexleme",
             "tutorials/ai-proxy-senaryolari/ai-rag-injection-politikasi",
