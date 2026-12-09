@@ -1,174 +1,227 @@
 ---
 title: "OpenTelemetry Export"
-description: "Export OpenTelemetry (OTLP) traces and metrics directly from the gateway for every proxy type — W3C trace propagation and a retrospective span tree for all traffic, with no javaagent to install."
+description: "Send OpenTelemetry (OTLP) traces and metrics for the requests the gateway handles to an OTLP collector, with no javaagent: the OTLP Collector connector, environment settings, spans and attributes."
 ---
 
-
-import {Card, CardGroup} from '@site/src/components/Card';
-import {Steps, Step} from '@site/src/components/Steps';
-import {Accordion, AccordionGroup} from '@site/src/components/Accordion';
+import {Frame} from '@site/src/components/Frame';
 
 ## Overview
 
-Apinizer can export [OpenTelemetry](https://opentelemetry.io/) (OTLP) traces and metrics straight from the gateway — no javaagent, no sidecar. Every request the gateway handles, regardless of proxy type, carries W3C `traceparent` propagation and produces a retrospective span tree in your OTLP collector, so a request that passes through Apinizer shows up as part of the same distributed trace as the systems in front of and behind it.
+Apinizer can send the trace data of the requests the gateway handles straight to a collector over the [OpenTelemetry](https://opentelemetry.io/) protocol (OTLP). You do not need to attach a javaagent to the JVM. After a request finishes, the gateway builds a span tree from the timings it recorded while handling it and sends it to the collector in the background. If the request carries a W3C `traceparent` header, it becomes part of that trace.
 
-This is the platform-wide reference: how export is turned on, what spans and attributes every proxy type produces, and how native export compares to the javaagent path. AI Gateway traffic carries an additional GenAI semantic-convention layer on top of everything here — token usage, cost, and model attributes — documented separately under [AI Gateway OpenTelemetry](/en/ai-gateway/opentelemetry).
+Export is turned on with two records:
 
-:::note Semantic conventions are pinned to a specific registry snapshot
-Attribute and metric names on this page follow the OpenTelemetry semantic-conventions registry as of **2026-08**. Apinizer follows the registry forward; if a future upgrade renames an attribute, it is called out in the release notes.
-:::
+- An **OTLP Collector** connector that holds the collector address, the authentication header and the batching settings.
+- The **OpenTelemetry Export** card on an environment's **Logging & Tracing** tab. The export mode, the sampling ratio and the spans to produce are chosen there.
+
+AI Gateway traffic carries GenAI attributes and metrics on top of these. That layer is described on the [AI Gateway OpenTelemetry](/en/ai-gateway/opentelemetry) page.
+
+## Configuration {#configuration}
+
+### 1. Create the OTLP Collector connector
+
+In the **Administration** menu, open **Connection** › **OTLP Collector** and create a new record. Inside a project, the same page is under **Connection** › **OTLP Collector** in the project menu. The page has a **General** and a **Configuration** card.
+
+<Frame caption="OTLP Collector connector: General and Configuration cards">
+  <img
+    src="/images/2027-01/mon-otlp-collector.png"
+    alt="New OTLP Collector page: environment selector and Test Connection in the top bar; Name, Description, Endpoint, Protocol, Timeout, Gzip Compression, Auth Header fields, Additional Headers and Batch / Export Tuning below"
+    width="1000"
+  />
+</Frame>
+
+| Field | Description |
+| --- | --- |
+| **Name** | Name of the connector. Required and must be unique. |
+| **Description** | Optional description. |
+| **Endpoint** | Base address of the collector. Default `http://localhost:4318`. When **Protocol** is `HTTP_PROTOBUF`, Apinizer appends the signal path itself: traces go to `/v1/traces`, metrics to `/v1/metrics`. So do not put the path in the address. With `GRPC` the address is used as it is. |
+| **Protocol** | `HTTP_PROTOBUF` (default) or `GRPC`. |
+| **Timeout (ms)** | Timeout of one export call. Default 30000. |
+| **Gzip Compression** | Compresses the exported data with gzip. Off by default. |
+| **Auth Header Name** | Name of the authentication header the collector expects, for example `Authorization`. |
+| **Auth Header Value** | Value of that header. Stored as a secret. When a value is stored and you leave the field blank, the current value is kept. |
+| **Additional Headers** | Other headers added to every export. **Add** adds a row; each row takes a header name and value. For secret values use **Auth Header Name** and **Auth Header Value**, not this list. |
+| **Max Queue Size** | Queue of spans waiting to be sent. Default 2048. |
+| **Max Export Batch Size** | Largest number of spans in one export. Default 512. |
+| **Schedule Delay (ms)** | Interval at which queued spans are sent. Default 5000. |
+| **Metric Export Interval (ms)** | Interval at which metrics are sent. Default 60000. |
+
+The last four fields are under the **Batch / Export Tuning** heading.
+
+### 2. Test the connection
+
+In the page's top bar, pick an environment in the **Select an Environment** list and click **Test Connection**. The gateway in the selected environment builds a temporary exporter from the values on the form and sends a single span named `apinizer.connection.test` to the collector. The test succeeds when the collector accepts that span. So the test checks the address, the protocol, the authentication header and TLS together. The running export is not affected by the test.
+
+If the connector is inactive, the test does not run and returns an error saying that the connector is not active.
+
+### 3. Turn export on in the environment
+
+Open the environment on the **Administration** › **Data Plane** › **Environments** page and switch to the **Logging & Tracing** tab. Fill in the **OpenTelemetry Export** card and click the card's **Save** button. The change is deployed to the environment.
+
+<Frame caption="OpenTelemetry Export card on the environment's Logging & Tracing tab">
+  <img
+    src="/images/2027-01/mon-otel-environment.png"
+    alt="OpenTelemetry Export card: Export Mode NATIVE, OTLP Collector selection, Sampling Ratio, Service Name, Content Capture Max Characters and the span switches"
+    width="1000"
+  />
+</Frame>
+
+| Field | Description |
+| --- | --- |
+| **Export Mode** | `OFF` (default): export is off. `AGENT`: an OpenTelemetry javaagent attached to the JVM does the export; the gateway does not start its own. `NATIVE`: the gateway sends traces and metrics straight to the selected collector. The fields below appear only in `NATIVE` mode. |
+| **OTLP Collector** | The OTLP Collector connector to use. Required in `NATIVE` mode. |
+| **Sampling Ratio** | A value between 0 and 1. Default 1, which samples every new trace. It applies only to requests that start their own trace; for a request that carries a `traceparent`, the decision comes from the sampled flag of that header. |
+| **Service Name** | The `service.name` resource attribute of the spans. When blank, `worker` is used. |
+| **Content Capture Max Characters** | When AI content capture is on, the largest number of characters sent from one message. Default 8192. |
+| **Emit Server Span** | The SERVER span that represents the whole request. On by default. |
+| **Emit Client Span** | CLIENT spans for each backend attempt and for Cache calls. On by default. |
+| **Emit Internal Pipeline Spans** | INTERNAL spans for the request and response pipelines. On by default. |
+| **Propagate traceparent to Backend** | Writes a new `traceparent` that points to the gateway's span on the request sent to the backend. On by default. |
+| **Capture AI Prompt/Response Content** | Sends prompt and response content of AI Gateway traffic to the collector. Off by default. When it is on, a warning says that the content goes to the collector even if it is masked. Details: [AI Gateway OpenTelemetry](/en/ai-gateway/opentelemetry). |
+
+Editing the card needs the permission to manage the environment. Without it the fields are read-only.
+
+Export stays off even with `NATIVE` selected in these cases, and a warning with the reason is written to the gateway log:
+
+- No **OTLP Collector** is selected, or the selected connector cannot be found or is inactive.
+- An OpenTelemetry javaagent is attached to the JVM. See [javaagent and Native](#javaagent-and-native).
+
+When the connector is deleted or deactivated, the gateway stops sending to that collector. A change to the connector is applied again to the gateway of the environment that uses it.
 
 ## What Gets Exported
 
-Turning export on produces, for each request, a small span tree that mirrors how the gateway actually handled it:
+For each sampled request the gateway produces these spans:
 
-| Span | Kind | Represents |
-| --- | --- | --- |
-| Request span | SERVER | The whole request lifecycle, from the moment the gateway accepts it to the moment it finishes responding |
-| Backend attempt span | CLIENT | One span **per attempt** to reach a backend — a retry or a failover to another target is its own span, so a request that failed over twice shows three CLIENT spans |
-| Pipeline spans | INTERNAL | The request-processing and response-processing phases, as children of the request span |
+| Span | Kind | Name | Represents |
+| --- | --- | --- | --- |
+| Request span | SERVER | HTTP method and the template path of the API Proxy. When no template is found, `unknown` is written instead of the path. | The time from the moment the gateway receives the request until it finishes the response |
+| Backend attempt span | CLIENT | HTTP method and the `host:port` of the backend | Each attempt to the backend. Every retry and failover attempt is its own span. |
+| Request pipeline | INTERNAL | `apinizer.request_pipeline` | The request-side policy pipeline |
+| Response pipeline | INTERNAL | `apinizer.response_pipeline` | The response-side policy pipeline |
 
-Spans are built **retrospectively** from timings the gateway already records, so turning export on adds no new per-request measurement work — it reuses the same data that already backs the traffic log.
+Span names never contain the raw request address or the query string. The CLIENT span name holds only the `host:port` part of the backend address; the path, the query string and user info are dropped.
 
-:::info Trace continuation
-When a request arrives already carrying a W3C `traceparent`, Apinizer joins that trace rather than starting a new one, and propagates a fresh child context to the backend it calls. A request that arrives without one starts a new trace. This is how an upstream API gateway, a browser, or a calling service and the backend behind Apinizer all end up on a single end-to-end trace.
-:::
+On MCP and A2A proxies the SERVER span gets another name: `execute_tool` and the name of the called tool for MCP, `invoke_agent` and the API Proxy name for A2A. These spans get the `rpc.system=jsonrpc` attribute. On AI proxies the AI layer's spans are produced instead of the backend attempt spans.
 
-## Attribute Reference
+On WebSocket connections each message record gets its own SERVER span.
 
-Header values, request/response bodies, query strings, and credentials are **never** placed on spans. Span names use the API proxy's templated path — never the raw request URI — so that trace cardinality stays bounded no matter how many distinct URLs your clients call.
+## Trace Context
 
-| Attribute | Span kind | Meaning |
-| --- | --- | --- |
-| `http.request.method` | SERVER, CLIENT | HTTP method |
-| `http.response.status_code` | SERVER, CLIENT | Status code |
-| `apinizer.websocket.status_code` | SERVER | WebSocket close code (1000 and above) of a WebSocket connection; it is set instead of `http.response.status_code` and the span's error state follows the result type, not the code |
-| `url.path` | SERVER | Request path only — the query string is never captured |
-| `network.peer.address` | CLIENT | The upstream address actually connected to |
-| `http.request.resend_count` | CLIENT | Set only on retried attempts |
-| `error.type` | SERVER, CLIENT | Failure classification when a request or attempt failed |
-| `apinizer.routing.dns_ns` / `.tcp_connect_ns` / `.tls_handshake_ns` / `.ttfb_ns` / `.body_read_ns` / `.pool_wait_ns` | CLIENT | Per-phase network timing for the attempt, each present only when it was actually measured |
-| `apinizer.cache_hit` | SERVER | Whether the response was served from the response cache |
-| `apinizer.result_type` | SERVER | Success / error / blocked classification |
-| `apinizer.correlation_id` / `apinizer.project.id` / `apinizer.api_proxy.id` / `apinizer.api_proxy.name` | SERVER, CLIENT | Identity fields shared with every span — see [Correlation](#correlation) |
+- **Joining an incoming trace.** When a request arrives with a valid W3C `traceparent` header, the gateway joins that trace and keeps the incoming `tracestate` value. The sampling decision comes from the header's flag: if the flag says not sampled, the request is not exported. When the header is missing or invalid, a new trace starts and the **Sampling Ratio** applies.
+- **Forwarding to the backend.** While export is on, the `traceparent` and `tracestate` headers sent by the client are not forwarded to the backend as they are. With **Propagate traceparent to Backend** on, the gateway writes a new `traceparent` that points to its own span; with it off, both headers are removed from the backend request. On retry and failover attempts, each attempt carries a `traceparent` that points to its own CLIENT span.
+- **gRPC and WebSocket.** The gateway reads the incoming `traceparent` from the gRPC metadata and from the WebSocket handshake, and joins the trace.
+
+## Attribute Reference {#attribute-reference}
+
+Header values, request and response bodies, query strings and credentials are never written to spans.
+
+**SERVER span**
+
+| Attribute | Meaning |
+| --- | --- |
+| `http.request.method` | HTTP method |
+| `http.response.status_code` | Status code returned to the client. Not written on WebSocket records. |
+| `apinizer.websocket.status_code` | WebSocket close code (1000 and above). Written on those records instead of `http.response.status_code`. |
+| `url.path` | Request path. The query string is dropped. |
+| `apinizer.correlation_id` | Correlation ID of the request |
+| `apinizer.project.id` | Project ID |
+| `apinizer.api_proxy.id`, `apinizer.api_proxy.name` | API Proxy ID and name |
+| `apinizer.result_type` | Result type of the traffic record |
+| `apinizer.cache_hit` | Written as `true` only when the response came from the cache. |
+| `error.type` | Error type when the request failed |
+
+The span is marked as an error when the result type is not a success. A status code of 500 or above also marks it as an error, even when the result is a success.
+
+**CLIENT span (backend attempt)**
+
+| Attribute | Meaning |
+| --- | --- |
+| `http.request.method` | HTTP method |
+| `http.response.status_code` | Status code returned by the backend |
+| `network.peer.address` | The upstream address connected to |
+| `apinizer.routing.connection_reused` | Whether an open connection from the pool was reused |
+| `http.request.resend_count` | Only on retry or failover attempts: which repeat this is |
+| `apinizer.routing.dns_ns`, `apinizer.routing.tcp_connect_ns`, `apinizer.routing.tls_handshake_ns`, `apinizer.routing.ttfb_ns`, `apinizer.routing.body_read_ns`, `apinizer.routing.pool_wait_ns` | Phase durations of the attempt, in nanoseconds. Each is written only when it was measured. |
+| `error.type` | The routing failure reason when the attempt failed, for example `CONNECT_TIMEOUT` |
+
+**Resource attributes**
+
+| Attribute | Value |
+| --- | --- |
+| `service.name` | The **Service Name** field; `worker` when blank |
+| `service.namespace` | Name of the environment |
+| `deployment.environment` | Name of the environment |
+| `service.instance.id` | IP address of the gateway pod |
+
+The instrumentation scope of gateway spans is `com.apinizer.gateway`.
 
 ## Metrics
 
-Native export does not change the gateway's existing Prometheus endpoint. The `apinizer_*` Prometheus counters and timers you already scrape keep working exactly as before, whether or not OTLP export is enabled — the two are independent. Enabling OTLP export adds trace data; it does not move or rename any Prometheus metric.
+OTLP metrics are sent only for AI Gateway traffic (token usage, operation duration, cost). See [AI Gateway OpenTelemetry](/en/ai-gateway/opentelemetry#metrics). The exporter also sends its own queue measurements to the same collector; when the queue fills up and spans are dropped, it shows there.
 
-AI Gateway traffic additionally emits GenAI-specific OTLP metric histograms (token usage, operation duration, cost). Those are documented with the rest of the AI layer under [AI Gateway OpenTelemetry](/en/ai-gateway/opentelemetry#metrics).
+Request count, error and duration metrics for other proxy types such as REST, SOAP, MCP and A2A are not sent over OTLP. For these values:
 
-:::note Spans cover every proxy type; OTLP metrics do not
-The split is deliberate and worth knowing before you plan your dashboards. **Spans** are emitted for every proxy type — REST, SOAP, AI, MCP, A2A alike. **OTLP metrics** are emitted only for AI Gateway traffic, because the GenAI histograms describe quantities (tokens, model cost) that have no counterpart on a plain REST proxy. Rate, error and duration for proxies other than LLM Gateways are not pushed over OTLP.
+- Collect the gateway's `apinizer_*` Prometheus metrics. OTLP export does not change them.
+- Or derive metrics from the spans in your collector (for example with the OpenTelemetry Collector's `spanmetrics` connector). Every request produces a SERVER span with `http.response.status_code`, `error.type` and a duration, so these values can be taken from the spans.
 
-That does not leave you without gateway RED metrics. This applies to the gateway. Manager and Integration export their own request and job duration metrics over OTLP, as described in [Manager and Integration](#manager-and-integration). Pick whichever fits your stack:
+## Cache Calls in Traces {#cache-calls-in-traces}
 
-- **Scrape the Prometheus endpoint.** The `apinizer_*` series are complete for every proxy type and are unaffected by OTLP export.
-- **Derive them from the spans.** Point the collector's `spanmetrics` connector at the Apinizer spans; because every request produces a SERVER span carrying `http.response.status_code`, `error.type` and duration, rate/error/duration series come out of the traces themselves. This is the usual choice for an OTLP-only deployment that does not scrape Prometheus at all.
-:::
+The gateway records every call it makes to the Cache as a CLIENT span in the trace of the request that caused it. A Cache call made outside a request starts its own trace. These spans follow the **Emit Client Span** setting.
 
-## Cache Calls in Traces
-
-The Cache has no OpenTelemetry SDK. The gateway records every call it makes to the Cache as a CLIENT span in the trace of the request that caused it.
-
-- The span shows the operation, the cache name, and the outcome of the call.
-- Cache keys and values are never written to a span.
-- Cache calls from asynchronous policies and from A2A and MCP background tasks appear under the trace of the request that started them.
-- A cache call that happens outside a request, for example in a background job, starts its own trace.
-- The spans follow the **Emit Client Span** setting of the environment. Turn it off to stop recording them.
-
-To collect Cache metrics, add the Cache metrics endpoint (port `9091`, path `/metrics`) to the Prometheus receiver of your OpenTelemetry Collector. See [Collecting Cache Metrics with an OpenTelemetry Collector](/en/operations/administrator-guides/cache-metrics-integration/cache-prometheus-scraping#collecting-cache-metrics-with-an-opentelemetry-collector).
-
-## Manager and Integration
-
-Manager and Integration can export traces and metrics over OTLP. They do not belong to an environment, so you choose the environment whose OpenTelemetry settings they follow.
-
-<Steps>
-  <Step title="Prepare the environment">
-    Configure **Export Mode** `NATIVE` and an **OTLP Collector** on the environment, as described in [Configuration](#configuration).
-  </Step>
-  <Step title="Set the environment variable">
-    Set the `APINIZER_OTEL_ENVIRONMENT` environment variable on the Manager and Integration deployments. Use the **name** of the environment as the value.
-  </Step>
-  <Step title="Restart the components">
-    Restart Manager and Integration. They read the variable at startup.
-  </Step>
-</Steps>
-
-- If the variable is not set, export stays off.
-- If no environment has the given name, or its **Export Mode** is not `NATIVE`, export stays off. The reason is written to the component log.
-- The components follow the collector, sampling, and content settings of that environment. They read the environment again every 60 seconds. A changed collector or sampling ratio applies without a restart.
-- The `service.name` resource attribute is `manager` or `integration`. The `service.namespace` attribute is the environment name.
-- If a javaagent is attached to the JVM, native export stays off, as for the gateway.
-
-| What | Appears as |
+| Item | Value |
 | --- | --- |
-| REST requests to Manager and Integration | A SERVER span for each request, named with the HTTP method and the route template |
-| Scheduled jobs | One root span for each run |
-| Task-flow runs | One span for the run and one child span for each step |
+| Span name | `cache` and the name of the operation |
+| `apinizer.cache.operation` | The Cache operation |
+| `apinizer.cache.name` | Name of the cache |
+| `apinizer.cache.outcome` | `hit`, `miss`, `ok`, `rejected`, `error` or `unreachable` |
+| `server.address`, `server.port` | Address of the Cache server |
+| `http.request.method`, `http.response.status_code` | HTTP method and status code of the Cache call |
+| `error.type` | Error type when the call failed |
 
-Spans use their own instrumentation scope: `com.apinizer.manager` for Manager and `com.apinizer.integration` for Integration. Gateway spans keep `com.apinizer.gateway`. Use the scope name to filter by component.
+Cache keys and values are never written to a span. To collect Cache metrics, see [Collecting Cache Metrics with an OpenTelemetry Collector](/en/operations/administrator-guides/cache-metrics-integration/cache-prometheus-scraping#collecting-cache-metrics-with-an-opentelemetry-collector).
 
-Manager and Integration also export OTLP metrics for the duration of HTTP requests, scheduled jobs, and task-flow runs. They do not provide a Prometheus endpoint for these metrics.
+## Manager and Integration {#manager-and-integration}
+
+Manager and Integration can also send their traces and metrics over OTLP. These components belong to no environment, so you decide which environment's OpenTelemetry settings they follow:
+
+1. Set **Export Mode** to `NATIVE` on the environment and select an **OTLP Collector**.
+2. On the Manager and Integration deployments, set the `APINIZER_OTEL_ENVIRONMENT` environment variable to the **name** of that environment.
+3. Restart Manager and Integration. The variable is read at startup.
+
+| Case | Result |
+| --- | --- |
+| The variable is not set | Export stays off. |
+| No environment has that name, or its mode is not `NATIVE` | Export stays off; the reason is written to the component log. |
+| The environment's settings change | The components read the environment again every 60 seconds; a new collector or sampling ratio applies without a restart. |
+| A javaagent is attached to the JVM | Export stays off. |
+
+`service.name` is `manager` for Manager and `integration` for Integration; the **Service Name** field is not used by these components. `service.namespace` is the environment name. The instrumentation scope is `com.apinizer.manager` for Manager and `com.apinizer.integration` for Integration.
+
+| Source | Span | Attributes |
+| --- | --- | --- |
+| HTTP requests to Manager and Integration | SERVER; named with the HTTP method and the route template | `http.request.method`, `http.route`, `http.response.status_code`, `apinizer.correlation_id` |
+| Scheduled jobs | One root span per run; named `job` and the job name | `apinizer.job.name`, `apinizer.job.key` |
+| Task flow runs | `taskflow` and the flow name for the run, `taskflow.step` and the step type for each step | `apinizer.taskflow.id`, `apinizer.taskflow.name`, `apinizer.taskflow.execution_id`, `apinizer.taskflow.trigger`, `apinizer.taskflow.step_count`; on steps `apinizer.taskflow.step.name`, `apinizer.taskflow.step.type`, `apinizer.taskflow.step.index`, `apinizer.taskflow.step.phase` |
+
+These components also send these duration histograms over OTLP: `http.server.request.duration`, `apinizer.job.duration`, `apinizer.taskflow.run.duration`.
 
 ## Unreachable Collector
 
-If the collector cannot be reached, the gateway keeps handling requests normally. Export runs in the background with a bounded queue. When the queue is full, the exporter drops spans and writes a warning to the log. Run **Test Connection** on the connector to find connection problems before you deploy.
+If the collector cannot be reached, the gateway keeps handling requests. Spans are sent in the background from a queue whose limit is **Max Queue Size**. When the queue is full, new spans are dropped and a warning is written to the gateway log. If the export cannot be set up, the environment deployment does not fail; an export that was already running stays in place.
 
-## Configuration
+## javaagent and Native {#javaagent-and-native}
 
-<Steps>
-  <Step title="Create an OTLP Collector connector">
-    Under connection management, create a new **OTLP Collector** connector. Set **Endpoint** to your collector's **base URL** (for example `http://collector:4318`) — Apinizer appends the signal path (`/v1/traces`, `/v1/metrics`) itself, so do not include it. Configure **Protocol** (HTTP/protobuf or gRPC), optional **Gzip Compression**, **Timeout**, an optional **Auth Header Name**/**Auth Header Value** pair (stored encrypted), and any **Additional Headers**. The **Batch / Export Tuning** section (max queue size, max export batch size, schedule delay, metric export interval) controls the exporter's batching behavior — the defaults are reasonable for most collectors.
-  </Step>
-  <Step title="Test the connection">
-    Pick an environment in the connector's top action bar, then use **Test Connection** next to it. This is not a TCP ping — Apinizer builds a temporary exporter from the saved settings and sends one real synthetic span to the collector, proving the collector actually accepts Apinizer's OTLP payload (auth, TLS, and path included) before you deploy it.
-  </Step>
-  <Step title="Enable export on the environment">
-    In the target environment's **OpenTelemetry Export** section, set **Export Mode** to `NATIVE` and select the connector you just created as the **OTLP Collector**. Mode stays `OFF` by default (zero cost) until you opt in here — this is a per-environment setting, so you can pilot it on a staging environment before touching production.
-  </Step>
-  <Step title="Tune sampling">
-    **Sampling Ratio** controls parent-based `traceIdRatio` sampling for requests that start a new trace. A request that arrives with an existing sampled `traceparent` always inherits the parent's decision, regardless of this ratio. Start conservative on high-traffic proxies and raise it once you have confirmed collector capacity.
-  </Step>
-</Steps>
-
-## javaagent vs. Native
-
-Apinizer supports two ways of getting OpenTelemetry data out of the gateway, and it deliberately stops you from running both at once.
-
-| | javaagent | Native (this page) |
+| | `AGENT` | `NATIVE` |
 | --- | --- | --- |
-| Install | Attach the OpenTelemetry Java agent to the worker JVM | Nothing to install — configure a connector plus one environment setting |
-| Scope | Full JVM auto-instrumentation (HTTP client/server, database calls, and more) | Apinizer's own request lifecycle, with business context (correlation ID, project, proxy) built in |
-| Double-export | N/A | **Automatically detected and disabled.** If Apinizer detects an OpenTelemetry javaagent attached to the JVM while an environment's export mode is `NATIVE`, it forces native export off and logs a warning rather than sending every span twice. Set the mode to `AGENT` explicitly to silence the warning once you have chosen the javaagent path. |
+| Setup | The OpenTelemetry Java agent is attached to the gateway JVM. | An OTLP Collector connector and the environment setting are enough. |
+| Scope | The automatic instrumentation the agent does on the JVM | The gateway's request lifecycle, with correlation ID, project and API Proxy attributes |
 
-Pick native for the fastest path to Apinizer-aware traces with no deployment change. Pick the javaagent when you need full-stack JVM instrumentation beyond what the gateway emits itself — the [OpenTelemetry Integration article series](/en/articles/apinizer-gateway-opentelemetry-integration-part-1-setup) walks through that setup. Running both against the same environment is not supported; the automatic veto exists specifically to stop that from happening silently.
+When the mode is `NATIVE` and an OpenTelemetry javaagent is found in the JVM, the gateway turns its own export off so that no span is sent twice, and writes a warning to the log. If you use the javaagent path, set the mode to `AGENT` to remove the warning. For the javaagent setup, see the [OpenTelemetry Integration article series](/en/articles/apinizer-gateway-opentelemetry-integration-part-1-setup).
 
-## Correlation
+On the gateway, the `tuneOtelExportMode` environment variable works as a gate above the environment setting. Its value can be `native` (default), `agent` or `off`. `off` turns export off in every case; `agent` keeps the gateway from starting its own export even when the environment's mode is `NATIVE`.
 
-`apinizer.correlation_id` is stamped on every span and matches the `APINIZER-CORRELATION-ID` you already see on API traffic logs. It is the one identifier that ties a trace in your APM tool back to the corresponding [traffic record](/en/develop/monitoring-analysis/api-traffic) in Apinizer — start from a slow span in your collector and pull up the full request in Apinizer's traffic log using the same value.
+## Correlation {#correlation}
 
-For AI Gateway traffic the correlation is bidirectional and richer, tying the trace to the AI Trace record in both directions — see [AI Gateway OpenTelemetry: Correlation](/en/ai-gateway/opentelemetry#correlation).
+`apinizer.correlation_id` on the SERVER span is the same value as the correlation ID on the API traffic records. Starting from a span in your collector, you can find the [traffic record](/en/develop/monitoring-analysis/api-traffic) in Apinizer with the same value.
 
-## Known Limits
-
-- **WebSocket and gRPC continue an incoming trace but do not forward it.** The gateway reads an incoming `traceparent` from the gRPC metadata and from the WebSocket handshake, and continues that trace. Forwarding a `traceparent` to the backend works for HTTP/SOAP only. A WebSocket or gRPC request without a `traceparent` starts a new trace.
-- **Policy and guardrail spans require Live Trace.** The gateway can emit INTERNAL child spans for individual policy steps, but only when Live Trace is active for that request; always-on export alone does not produce them.
-- **Semantic conventions are pinned to a 2026-08 registry snapshot**, still in Development status upstream — expect possible attribute renames in a future Apinizer release as the registry stabilizes.
-
-## Next Steps
-
-<CardGroup cols={2}>
-  <Card title="AI Gateway OpenTelemetry" icon="bot" href="/en/ai-gateway/opentelemetry">
-    The GenAI attribute and metric layer, provider-name mapping, content capture, and the downloadable Grafana dashboard
-  </Card>
-  <Card title="Step-by-Step Tracing" icon="route" href="/en/develop/monitoring-analysis/step-by-step-tracing">
-    Follow a single request through the gateway inside Apinizer's own UI
-  </Card>
-  <Card title="API Traffic" icon="list" href="/en/develop/monitoring-analysis/api-traffic">
-    The traffic log that shares the correlation ID with every exported trace
-  </Card>
-  <Card title="OpenTelemetry Integration (javaagent)" icon="book-open" href="/en/articles/apinizer-gateway-opentelemetry-integration-part-1-setup">
-    The javaagent-based full-stack instrumentation path
-  </Card>
-</CardGroup>
+For AI Gateway traffic the trace is also linked to the AI Trace record. See [AI Gateway OpenTelemetry: Correlation](/en/ai-gateway/opentelemetry#correlation).
