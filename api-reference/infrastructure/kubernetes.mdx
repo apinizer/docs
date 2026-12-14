@@ -1,0 +1,706 @@
+---
+title: "Kubernetes and Diagnostics"
+description: "Reads the Kubernetes side of the platform: the cluster, the pods and deployments of the Apinizer components, the Kubernetes settings, the stored pod and node metrics, the diagnostics of an environment or cache server, and the TCP connectivity test history. All calls are read-only."
+---
+
+## Overview
+
+These calls expose the **Kubernetes Resources**, **Diagnostics** and **TCP Connectivity Test** screens of the Administration menu. They only read. Pod logs, secrets, config maps and environment variable values are not read, and no pod is restarted, deleted or scaled. A connectivity test is not run by these calls: the history shows tests that administrators ran on the screen.
+
+| Call | Path |
+|------|------|
+| [Get Cluster](#get-cluster) | `GET /apiops/kubernetes/cluster` |
+| [List Pods](#list-pods) | `GET /apiops/kubernetes/pods` |
+| [List Deployments](#list-deployments) | `GET /apiops/kubernetes/deployments` |
+| [Get Kubernetes Settings](#get-settings) | `GET /apiops/kubernetes/settings` |
+| [List Pod Metrics](#list-pod-metrics) | `GET /apiops/kubernetes/pod-metrics` |
+| [List Node Metrics](#list-node-metrics) | `GET /apiops/kubernetes/node-metrics` |
+| [Get Diagnostics](#get-diagnostics) | `GET /apiops/kubernetes/diagnostics` |
+| [List Connectivity Tests](#list-connectivity-tests) | `GET /apiops/connectivity-tests` |
+
+These resources belong to the platform, not to a project, so no `projectName` is in the path. The calls follow the [Common Contract](/api-reference/apiops-common-contract).
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+Each call needs the view permission of an Administration page, which is the page of the Manager screen that shows the same data. The check is made before any parameter or name is read, so a caller without it gets `403 permissionDenied` even with a bad parameter or an unknown name.
+
+| Call | Pages (one of them is enough) |
+|------|-------------------------------|
+| Cluster, Pods, Deployments, Settings | **Kubernetes Workloads** |
+| Pod Metrics, Diagnostics | **Environments** or **Distributed Cache** |
+| Node Metrics | **Environments**, **Distributed Cache** or **Kubernetes Workloads** |
+| Connectivity Tests | **TCP Connectivity Test** |
+
+## Live questions and their failures {#live-failures}
+
+Cluster, Pods, Deployments and Diagnostics ask the Kubernetes API read-only questions. A question that cannot be answered is not an HTTP error: the call answers `200` with `success: false`, a fixed `reason` and a fixed `detail` sentence. The text of the Kubernetes API is never returned, and a failure is never shown as an empty list.
+
+| `reason` | Meaning |
+|----------|---------|
+| kubernetesUnavailable | The Kubernetes API could not be read from the Manager: no in-cluster access, a refused permission, or the API server not answering |
+| notManaged | The environment or cache server is not managed on Kubernetes (`managed` is `false`). Nothing is asked of Kubernetes |
+| notPublished | No Kubernetes namespace is stored for the record, so nothing is deployed for it |
+
+- The questions of one call are asked one after another (the pod list asks one per namespace of the page, the deployment list one per component). After the first question that cannot reach the Kubernetes API (connection refused or reset, unknown host, TLS failure, timeout), the call asks no more and every remaining row answers `kubernetesUnavailable`. A call therefore waits for the Kubernetes client timeout once.
+- A question that the Kubernetes API answers with a failure (for example `403` for one namespace) fails its own row only.
+- A store that cannot be read answers `503 temporarilyUnavailable`. `params.reason` is `kubernetesSettingsUnavailable`, `metricsUnavailable` or `connectivityTestsUnavailable`.
+
+## What the answers leave out {#privacy}
+
+No answer carries a pod IP, a container port, a container or pod specification, an environment variable, a host alias IP, a management API URL, or an internal ID. An image is answered without its registry (`registry.example.com:5000/apinizer/worker:2026.09.1` is answered as `worker:2026.09.1`). The waiting or terminated message of a container is not answered.
+
+## Choosing a record {#target}
+
+[List Pods](#list-pods), [List Pod Metrics](#list-pod-metrics) and [Get Diagnostics](#get-diagnostics) take query parameters that choose a stored record by name. No namespace, URL or pod name is accepted.
+
+| Parameter | Description |
+|-----------|-------------|
+| environmentName | Exact name of an environment. A managed environment's namespace is its name |
+| cacheServerName | Exact name of a cache server. Its stored namespace is used |
+| component | `MANAGER`, `INTEGRATION` or `PORTAL`. The namespace is the one in the Kubernetes settings. Not accepted by Get Diagnostics |
+
+Give at most one of them (Get Diagnostics needs exactly one of `environmentName` and `cacheServerName`).
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | Two choices given: `params.reason = conflictingParameters`, `params.parameter` names the second and `params.conflictsWith` the first |
+| 400 | malformedRequest | `component` is not one of the three: `params.reason = notSupported`, `params.value`, `params.supported` |
+| 400 | malformedRequest | Two records have the name: `params.reason = ambiguousName` (`params.parameter` is `environmentName` or `cacheServerName`) |
+| 404 | resourceNotFound | Unknown name. `params.environment` or `params.cacheServer` carries it |
+
+## Get Cluster {#get-cluster}
+
+Reads the size of the Kubernetes cluster the Manager runs in.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/cluster
+```
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "clusterName": "apinizer-cluster",
+  "clusterSize": 3,
+  "totalCores": 24,
+  "totalMemoryMb": 98304,
+  "masterVersion": "v1.30.2"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `false` when the cluster could not be read. The cluster fields are then absent, never zero |
+| reason, detail | string | When `success` is `false`. See [Live questions](#live-failures) |
+| clusterName | string | Name of the cluster |
+| clusterSize | integer | Number of nodes |
+| totalCores | integer | Total CPU cores of the nodes |
+| totalMemoryMb | integer | Total memory in MB |
+| masterVersion | string | Version of the API server. `unknown` when it could not be read |
+
+The pod and service address ranges are not answered.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 403 | permissionDenied | The token's user does not hold the Kubernetes Workloads page |
+
+## List Pods {#list-pods}
+
+Lists the pods that run for the Apinizer components, as the Kubernetes Resources screen lists them. The page is over namespaces: one row per namespace (the manager, integration and portal namespaces, every managed environment and every managed cache server), each with its pods. Only the namespaces of the page are asked.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/pods
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | No | See [Choosing a record](#target) |
+| cacheServerName | string | No | See [Choosing a record](#target) |
+| component | string | No | `MANAGER`, `INTEGRATION` or `PORTAL` |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Namespaces per page. Default `20`, at most `200` |
+
+A chosen environment or cache server that is not managed answers one row with `reason = notManaged`.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "component": "ENVIRONMENT",
+      "name": "production",
+      "namespace": "production",
+      "success": true,
+      "pods": [
+        {
+          "podName": "worker-production-7d9f8c6b5-x2k4q",
+          "appName": "worker",
+          "namespace": "production",
+          "nodeName": "worker-node-1",
+          "podReady": true,
+          "status": "RUNNING",
+          "phase": "Running",
+          "restartsCount": 0,
+          "age": "12d",
+          "image": "worker:2026.09.1",
+          "cpuCore": "2",
+          "memoryLimit": "4",
+          "memoryUnit": "Gi"
+        }
+      ]
+    },
+    {
+      "component": "CACHE_SERVER",
+      "name": "remote-cache",
+      "success": false,
+      "reason": "notManaged",
+      "detail": "The stored record is not managed on Kubernetes (managed is false); nothing is asked of the Kubernetes API."
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 2,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+Each item (one namespace):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| component | string | `MANAGER`, `INTEGRATION`, `PORTAL`, `ENVIRONMENT` or `CACHE_SERVER` |
+| name | string | The environment or cache server name (the stored name) |
+| namespace | string | The Kubernetes namespace |
+| success | boolean | `false` when this namespace could not be read. `pods` is then absent, never empty |
+| reason, detail | string | When `success` is `false`. See [Live questions](#live-failures) |
+| pods | array | The pods of the namespace |
+
+Each pod:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| podName | string | Pod name |
+| appName | string | Application label of the pod |
+| namespace | string | Kubernetes namespace |
+| nodeName | string | Node the pod runs on |
+| podReady | boolean | Whether the pod is ready |
+| status | string | Container state: `RUNNING`, `WAITING`, `TERMINATED`, `PENDING` or `UNKNOWN` |
+| phase | string | Pod phase |
+| restartsCount | integer | Container restarts |
+| age | string | Age of the pod |
+| image | string | Image name and tag, without the registry |
+| cpuCore | string | CPU limit |
+| memoryLimit | string | Memory limit, in `memoryUnit` |
+| memoryUnit | string | Unit of the memory limit |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | See [Choosing a record](#target), or `size` above 200 |
+| 403 | permissionDenied | The token's user does not hold the Kubernetes Workloads page |
+| 404 | resourceNotFound | Unknown environment or cache server |
+| 503 | temporarilyUnavailable | `params.reason = kubernetesSettingsUnavailable` (or `cacheServersUnavailable`) |
+
+## List Deployments {#list-deployments}
+
+Lists the deployments of the manager and, when the license has the module, of the integration and the portal, as the Kubernetes Resources screen lists them. The answer has no paging.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/deployments
+```
+
+### Response (200 OK)
+
+```json
+{
+  "items": [
+    {
+      "component": "MANAGER",
+      "namespace": "apinizer",
+      "configured": true,
+      "success": true,
+      "found": true,
+      "deploymentName": "manager",
+      "status": "Ready",
+      "replicaCount": 1,
+      "podCount": 1,
+      "readyPodCount": 1,
+      "image": "manager:2026.09.1",
+      "cpuLimit": 2,
+      "memoryLimit": 4,
+      "memoryUnit": "GI"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| component | string | `MANAGER`, `INTEGRATION` or `PORTAL` |
+| namespace | string | Kubernetes namespace from the settings |
+| configured | boolean | Whether the component is configured. Always `true` for the manager |
+| success | boolean | `false` when the deployment could not be read |
+| reason, detail | string | When `success` is `false`. See [Live questions](#live-failures) |
+| found | boolean | `false` when Kubernetes was read and has no such deployment. The screen then shows the stored settings; this call does not |
+| deploymentName | string | Name of the deployment |
+| status | string | `Ready` or `Error` |
+| replicaCount | integer | Configured replicas |
+| podCount | integer | Pods that exist |
+| readyPodCount | integer | Pods that are ready |
+| image | string | Image name and tag, without the registry |
+| cpuLimit | integer | CPU limit |
+| memoryLimit | integer | Memory limit, in `memoryUnit` |
+| memoryUnit | string | `MI` or `GI` |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 403 | permissionDenied | The token's user does not hold the Kubernetes Workloads page |
+| 503 | temporarilyUnavailable | `params.reason = kubernetesSettingsUnavailable` |
+
+## Get Kubernetes Settings {#get-settings}
+
+Reads the Kubernetes Resources settings. Unlike the screen's read, this read saves nothing.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/settings
+```
+
+### Response (200 OK)
+
+```json
+{
+  "managerNamespace": "apinizer",
+  "integrationNamespace": "apinizer-integration",
+  "portalNamespace": "apinizer-portal",
+  "managerServerName": "manager",
+  "integrationServerName": "integration",
+  "portalServerName": "portal",
+  "integrationLicensed": true,
+  "portalLicensed": true,
+  "integrationConfigured": true,
+  "portalConfigured": false,
+  "managerNodeNames": [],
+  "integrationNodeNames": [],
+  "portalNodeNames": [],
+  "managerHostAliasCount": 0,
+  "integrationHostAliasCount": 0,
+  "portalHostAliasCount": 0,
+  "podHostAliasCount": 0,
+  "portalManagementApiKeySet": false,
+  "portalManagerAccessUrlSet": false,
+  "enableSecurityContext": true,
+  "runAsNonRoot": true,
+  "runAsUser": 1000,
+  "runAsGroup": 1000,
+  "readOnlyRootFilesystem": false,
+  "allowPrivilegeEscalation": false,
+  "automountServiceAccountToken": false,
+  "enablePodProbes": true,
+  "startupProbePeriod": 10,
+  "startupProbeInitialDelay": 10,
+  "startupProbeTimeout": 5,
+  "livenessProbePeriod": 10,
+  "livenessProbeInitialDelay": 30,
+  "livenessProbeTimeout": 5,
+  "readinessProbePeriod": 10,
+  "readinessProbeInitialDelay": 30,
+  "readinessProbeTimeout": 5,
+  "enableCustomImagePrefix": false,
+  "customImagePrefixSet": false
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| managerNamespace, integrationNamespace, portalNamespace | string | Kubernetes namespaces of the three components |
+| managerServerName, integrationServerName, portalServerName | string | Server names of the components |
+| integrationLicensed, portalLicensed | boolean | Whether the license has the module |
+| integrationConfigured, portalConfigured | boolean | Whether the component's server is configured |
+| managerNodeNames, integrationNodeNames, portalNodeNames | array of string | Nodes the component's pods are pinned to |
+| managerHostAliasCount, integrationHostAliasCount, portalHostAliasCount, podHostAliasCount | integer | Number of stored host aliases. The IPs are not answered |
+| portalManagementApiKeySet | boolean | Whether the Management API key that the portal uses is stored. The key is never returned |
+| portalManagerAccessUrlSet | boolean | Whether the Manager address that the portal uses is stored. The address is never returned |
+| enableSecurityContext, runAsNonRoot, runAsUser, runAsGroup, readOnlyRootFilesystem, allowPrivilegeEscalation, automountServiceAccountToken | boolean or integer | The pod security context settings |
+| enablePodProbes | boolean | Whether pod probes are enabled |
+| startupProbePeriod, startupProbeInitialDelay, startupProbeTimeout | integer | Startup probe settings |
+| livenessProbePeriod, livenessProbeInitialDelay, livenessProbeTimeout | integer | Liveness probe settings |
+| readinessProbePeriod, readinessProbeInitialDelay, readinessProbeTimeout | integer | Readiness probe settings |
+| enableCustomImagePrefix | boolean | Whether a custom image prefix is used |
+| customImagePrefixSet | boolean | Whether a custom image prefix is stored. The prefix is never returned |
+
+The stored deployments (environment variables, container specification), services and host alias IPs are not answered.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 403 | permissionDenied | The token's user does not hold the Kubernetes Workloads page |
+| 503 | temporarilyUnavailable | `params.reason = kubernetesSettingsUnavailable` |
+
+## List Pod Metrics {#list-pod-metrics}
+
+Lists the CPU and memory samples of the Apinizer pods that the Manager stores every minute, as the Diagnostics screen charts them. Newest first. This is a read of stored samples; Kubernetes is not asked.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/pod-metrics
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | No | The gateway pod samples (`WORKER_POD`) of the namespace named as the environment, managed or not |
+| cacheServerName | string | No | The cache pod samples (`CACHE_POD`) of the stored namespace of the cache server |
+| component | string | No | The `MANAGER_POD`, `INTEGRATION_POD` or `PORTAL_POD` samples of the namespace in the Kubernetes settings |
+| from | string | No | Start of the range. ISO-8601 or date math. Default 24 hours before `to` |
+| to | string | No | End of the range. Default now |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+Without a choice every pod sample is answered. With a choice, the samples of one metric type in one namespace. The range rules (including the widest range of 31 days by default and `invalidRange`, `rangeTooWide`) are those of [Time range of a history read](/api-reference/monitoring#time-range).
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "metricType": "WORKER_POD",
+      "name": "worker-production-7d9f8c6b5-x2k4q",
+      "namespace": "production",
+      "cpuCore": "2",
+      "memory": "4Gi",
+      "cpuAmount": "0.35",
+      "memoryAmount": "1.8",
+      "cpuPercentage": 17,
+      "memoryPercentage": 45,
+      "createdAt": "2027-01-12T09:59:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["createdAt,desc", "_id,desc"],
+  "success": true,
+  "collectionEnabled": true
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| collectionEnabled | boolean | Whether the Manager collects samples now (general setting `k8sMetricsEnabled`). With `false` the stored samples are old ones |
+| success | boolean | `false` for an empty page with a known cause |
+| reason, detail | string | When `success` is `false`: `notPublished` (no namespace is stored for the choice, nothing is read), `notManaged` (the chosen record is not managed and no sample is stored) or `metricsCollectionDisabled` (collection is off and no sample is stored) |
+
+An empty page with `success: true` means that no sample is stored in the range.
+
+Each item (the same fields for [Node Metrics](#list-node-metrics)):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| metricType | string | `WORKER_POD`, `CACHE_POD`, `MANAGER_POD`, `INTEGRATION_POD`, `PORTAL_POD`, `OTHER` or, for a node, `NODE` |
+| name | string | Pod name, or node name |
+| namespace | string | Namespace of the pod. Absent for a node |
+| cpuCore | string | CPU cores, as stored |
+| memory | string | Memory, as stored |
+| cpuAmount | string | CPU used, as stored |
+| memoryAmount | string | Memory used, as stored |
+| cpuPercentage | integer | CPU used, in percent |
+| memoryPercentage | integer | Memory used, in percent |
+| createdAt | string | Time of the sample |
+
+The samples are answered as stored. The screen also drops the samples of pods that no longer run; this read does not.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | See [Choosing a record](#target); `params.reason = invalidRange` or `rangeTooWide`; `size` above 200 |
+| 403 | permissionDenied | The token's user holds neither the Environments nor the Distributed Cache page |
+| 404 | resourceNotFound | Unknown environment or cache server |
+| 503 | temporarilyUnavailable | `params.reason = kubernetesSettingsUnavailable`, `metricsUnavailable` or `cacheServersUnavailable` |
+
+## List Node Metrics {#list-node-metrics}
+
+Lists the stored CPU and memory samples of the Kubernetes nodes, newest first. Only node samples (`metricType = NODE`) are answered; the screen's read also returns pod samples.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/node-metrics
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the range. ISO-8601 or date math. Default 24 hours before `to` |
+| to | string | No | End of the range. Default now |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+The envelope and the item fields are those of [List Pod Metrics](#list-pod-metrics). `collectionEnabled` tells whether the Manager collects samples now. An empty page with `success: false` and `reason = metricsCollectionDisabled` means that collection is off and no sample is stored.
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "metricType": "NODE",
+      "name": "worker-node-1",
+      "cpuCore": "8",
+      "memory": "32Gi",
+      "cpuAmount": "1.4",
+      "memoryAmount": "11.2",
+      "cpuPercentage": 18,
+      "memoryPercentage": 35,
+      "createdAt": "2027-01-12T09:59:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["createdAt,desc", "_id,desc"],
+  "success": true,
+  "collectionEnabled": true
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = invalidRange` or `rangeTooWide`; `size` above 200 |
+| 403 | permissionDenied | The token's user holds none of the three pages |
+| 503 | temporarilyUnavailable | `params.reason = metricsUnavailable` |
+
+## Get Diagnostics {#get-diagnostics}
+
+Shows how one environment's gateway or one cache server is deployed and running, as the Diagnostics screen shows it.
+
+### Endpoint
+
+```
+GET /apiops/kubernetes/diagnostics
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| environmentName | string | One of the two | Exact name of an environment |
+| cacheServerName | string | One of the two | Exact name of a cache server |
+
+Neither given answers `400 malformedRequest` with `params.reason = required` and `params.oneOf` listing both names. Both given answers `400 conflictingParameters` as described in [Choosing a record](#target).
+
+### Response (200 OK)
+
+The stored part is always answered. The live part follows only when `success` is `true`.
+
+```json
+{
+  "component": "ENVIRONMENT",
+  "name": "production",
+  "deploymentName": "worker-production",
+  "namespace": "production",
+  "replicaCount": 2,
+  "cpuLimit": 2,
+  "memoryLimit": 4,
+  "memoryUnit": "GI",
+  "serviceType": "NodePort",
+  "unsecureNodePortEnabled": true,
+  "secureNodePortEnabled": false,
+  "managementApiNames": ["production-gw-1"],
+  "success": true,
+  "deploymentFound": true,
+  "deploymentStatus": "Ready",
+  "readyPodCount": 2,
+  "image": "worker:2026.09.1",
+  "pods": [
+    {
+      "podName": "worker-production-7d9f8c6b5-x2k4q",
+      "appName": "worker",
+      "namespace": "production",
+      "nodeName": "worker-node-1",
+      "podReady": true,
+      "status": "RUNNING",
+      "phase": "Running",
+      "restartsCount": 0,
+      "age": "12d",
+      "image": "worker:2026.09.1"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| component | string | `ENVIRONMENT` or `CACHE_SERVER` |
+| name | string | Name of the environment or cache server |
+| deploymentName | string | Name of the deployment |
+| namespace | string | Kubernetes namespace |
+| replicaCount | integer | Stored replica count |
+| cpuLimit | number | Stored CPU limit |
+| memoryLimit | integer | Stored memory limit, in `memoryUnit` |
+| memoryUnit | string | `MI` or `GI` |
+| serviceType | string | `NodePort` for an environment. For a cache server `ClusterIP` or `NodePort` |
+| unsecureNodePortEnabled, secureNodePortEnabled | boolean | Whether the HTTP and the HTTPS node port is enabled. The port numbers are not returned |
+| managementApiNames | array of string | Names of the stored management API addresses. The URLs are not returned |
+| success | boolean | `false` when the live part could not be read |
+| reason, detail | string | When `success` is `false`. See [Live questions](#live-failures) |
+| deploymentFound | boolean | Whether Kubernetes has the deployment |
+| deploymentStatus | string | Status of the deployment. `Unknown` when Kubernetes gives none |
+| readyPodCount | integer | Pods that are ready |
+| image | string | Image name and tag, without the registry |
+| pods | array | The pods, with the fields of [List Pods](#list-pods) |
+
+The diagnostics data that the screen fetches from a caller-given address is not read.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | Neither or both names given, or two records with the name (`ambiguousName`) |
+| 403 | permissionDenied | The token's user holds neither the Environments nor the Distributed Cache page |
+| 404 | resourceNotFound | Unknown environment or cache server |
+| 503 | temporarilyUnavailable | `params.reason = kubernetesSettingsUnavailable` or `cacheServersUnavailable` |
+
+## List Connectivity Tests {#list-connectivity-tests}
+
+Lists the TCP connectivity tests that administrators ran from the gateway nodes, newest first, as the TCP Connectivity Test screen lists them. This read does not run a test.
+
+### Endpoint
+
+```
+GET /apiops/connectivity-tests
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "host": "payments.example.com",
+      "port": 443,
+      "protocol": "HTTPS",
+      "timeoutMs": 5000,
+      "httpPath": "/health",
+      "environmentName": "production",
+      "gatewayNodeName": "worker-production-7d9f8c6b5-x2k4q",
+      "success": true,
+      "status": "SUCCESS",
+      "totalDurationMs": 182,
+      "dnsResolutionMs": 12,
+      "tcpHandshakeMs": 20,
+      "tlsHandshakeMs": 95,
+      "httpResponseMs": 55,
+      "tls": {
+        "protocol": "TLSv1.3",
+        "cipherSuite": "TLS_AES_256_GCM_SHA384",
+        "sniHostName": "payments.example.com",
+        "trusted": true,
+        "hostnameMatches": true,
+        "hostnameVerificationEnforced": true,
+        "peerCertificates": [
+          {
+            "subject": "CN=payments.example.com",
+            "issuer": "CN=Example CA",
+            "notBefore": "2026-06-01T00:00:00Z",
+            "notAfter": "2027-06-01T00:00:00Z",
+            "sha256Fingerprint": "AB:CD:EF:01:23:45"
+          }
+        ]
+      },
+      "http": { "requestPath": "/health", "statusCode": 200, "statusLine": "HTTP/1.1 200 OK" },
+      "steps": [
+        { "timestamp": "2027-01-12T09:58:10Z", "phase": "DNS", "message": "Resolved payments.example.com to [resolvedIp]" }
+      ],
+      "createdBy": "admin",
+      "createdDate": "2027-01-12T09:58:10Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["createdDate,desc", "_id,desc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| host, port | string, integer | The target as the administrator typed it |
+| protocol | string | Protocol of the test |
+| timeoutMs | integer | Timeout of the test |
+| httpPath | string | The HTTP path asked. The path only, without the query string and the fragment |
+| environmentName | string | Environment of the gateway node |
+| gatewayNodeName | string | Name of the gateway node that ran the test |
+| success | boolean | Whether the test succeeded |
+| status | string | Status of the test |
+| failedStage | string | Stage that failed, when the test failed |
+| errorMessage | string | Error text of the gateway. See the cleaning rules below |
+| totalDurationMs, dnsResolutionMs, tcpHandshakeMs, tlsHandshakeMs, httpResponseMs | integer | Stage durations in milliseconds |
+| tls | object | The TLS handshake: `protocol`, `cipherSuite`, `sniHostName`, `trusted`, `hostnameMatches`, `hostnameVerificationEnforced`, `errorMessage` and `peerCertificates` |
+| tls.peerCertificates | array | Certificates the target presented: `subject`, `issuer`, `notBefore`, `notAfter`, `sha256Fingerprint` |
+| http | object | `requestPath`, `statusCode` and `statusLine`. The headers and the body of the probed target are not answered |
+| steps | array | The steps of the test: `timestamp`, `phase`, `message` |
+| createdBy | string | Who ran the test |
+| createdDate | string | When it ran |
+
+The resolved IP of the target is not answered and is replaced by `[resolvedIp]` in every text. Error texts are the gateway's: an address is reduced to its origin, stack frames and IDs are dropped, and a text is cut at 1000 characters. The alternative names of the certificates, the description of the test and the gateway node ID are not answered.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `size` above 200 |
+| 403 | permissionDenied | The token's user does not hold the TCP Connectivity Test page |
+| 503 | temporarilyUnavailable | `params.reason = connectivityTestsUnavailable` |
+
+## Related Documentation
+
+- [Infrastructure APIs](/api-reference/infrastructure-apis)
+- [Environment Details](/api-reference/infrastructure/environment-details)
+- [Cache Servers](/api-reference/infrastructure/cache-servers)
+- [Common Contract](/api-reference/apiops-common-contract)

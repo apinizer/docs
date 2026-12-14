@@ -24,7 +24,9 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/llm-providers",
-        "ai-gateway/routing-and-failover"
+        "ai-gateway/routing-and-failover",
+        "ai-gateway/virtual-keys",
+        "ai-gateway/model-access"
       ]
     },
     {
@@ -103,6 +105,7 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/reports",
+        "ai-gateway/playground",
         "ai-gateway/ai-asset-inventory",
         "ai-gateway/tracing-and-replay",
         "ai-gateway/opentelemetry",
@@ -216,6 +219,7 @@ const sidebars: SidebarsConfig = {
   "versions": [
     "release-notes/overview",
     "release-notes/change-log",
+    "release-notes/release-notes-2027",
     "release-notes/release-notes-2026",
     "release-notes/release-notes-2025",
     "release-notes/release-notes-2024",
@@ -468,6 +472,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "develop/policies/plain-text-authentication",
+            "develop/policies/key-authentication",
             "develop/policies/digest-authentication",
             "develop/policies/message-flow-and-policy-management",
             "develop/policies/log",
@@ -639,9 +644,9 @@ const sidebars: SidebarsConfig = {
         "admin/user-access-management/overview",
         "admin/account-settings",
         "admin/user-access-management/roles",
+        "admin/user-access-management/system-roles",
         "admin/user-access-management/users",
         "admin/user-access-management/teams",
-        "admin/user-access-management/my-profile",
         "admin/user-access-management/role-permission-details",
         "admin/user-access-management/authorization-matrix"
       ]
@@ -736,6 +741,8 @@ const sidebars: SidebarsConfig = {
       "items": [
         "admin/system-settings/overview",
         "admin/system-settings/system-settings-and-limits",
+        "admin/system-settings/mcp-server",
+        "admin/system-settings/ai-assistant",
         "admin/system-settings/global-configuration",
         "admin/system-settings/siem-log-forwarding",
         {
@@ -777,6 +784,15 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Governance",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-governance"
+      ]
+    },
+    {
+      "type": "category",
       "label": "API Promotion",
       "collapsed": false,
       "collapsible": true,
@@ -808,6 +824,7 @@ const sidebars: SidebarsConfig = {
         "integrations/connection-management/database",
         "integrations/connection-management/email",
         "integrations/connection-management/elasticsearch",
+        "integrations/connection-management/external-vault",
         "integrations/connection-management/ldap-active-directory",
         "integrations/connection-management/kafka",
         "integrations/connection-management/rabbitMQ",
@@ -857,7 +874,6 @@ const sidebars: SidebarsConfig = {
         "analytic/analytics",
         "analytic/dashboard",
         "analytic/api-traffic",
-        "analytic/query-editor/queries",
         "analytic/query-editor/filters",
         "analytic/tracing"
       ]
@@ -903,6 +919,7 @@ const sidebars: SidebarsConfig = {
       "items": [
         "monitor/overview",
         "monitor/api-health-check",
+        "monitor/health-checks",
         "monitor/anomaly-detector",
         "monitor/alarm",
         "integrations/connection-management/elasticsearch-monitor"
@@ -1264,6 +1281,7 @@ const sidebars: SidebarsConfig = {
           "collapsed": true,
           "collapsible": true,
           "items": [
+            "tutorials/ai-proxy-scenarios/llm-gateway-virtual-key-and-token-limit",
             "tutorials/ai-proxy-scenarios/mcp-gateway-keycloak-oauth-sign-in",
             "tutorials/ai-proxy-scenarios/mcp-gateway-browser-sign-in",
             "tutorials/ai-proxy-scenarios/mcp-gateway-delegated-user",

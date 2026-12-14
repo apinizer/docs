@@ -3,42 +3,115 @@ title: "Routing and Failover"
 description: "You can override routing per request with rule-, meaning-, or classifier-based conditional routes, load-balance across a pool of equal-priority primaries, chain backups into a failover sequence, and cap what a single failover attempt is allowed to cost — all without changing client code."
 ---
 
+import {Frame} from '@site/src/components/Frame';
 import {Card, CardGroup} from '@site/src/components/Card';
 
 ## How the AI Routing Screen Is Organized
 
-The Routing tab lays out an LLM Gateway's configuration as a decision chain that mirrors the order a request is actually evaluated in. A summary band at the top of the screen — **Request → Conditional Gate → Target Selection → Failover → Provider** — is clickable: selecting a step scrolls the screen to the matching section and highlights which stage the current configuration is in.
+The Routing tab lays out an LLM Gateway's configuration as a decision path that mirrors the order a request is actually evaluated in: **Request → Smart Routing → Default Models → LLM Provider**, with **Fallback** taking over when the chosen model fails. A request-flow diagram at the top of the screen draws this path. Selecting a stage scrolls the screen to the matching section. The **How to read?** button opens a short explanation of the screen.
 
-Below the decision chain the tab carries two more groups of settings that apply to *every* request rather than to one branch of it: a **Client "model" field** card, and the **Connection & Delivery Settings** group. The group has a **Connection** card (timeouts and the connection pool), a **Streaming** card (the Streaming switch, the client "stream" field and the stream limits), and the SSL/mTLS, outbound proxy and anonymous access cards. See [Connection and Delivery Settings](#connection-and-delivery-settings). The Client "model" field card holds its two settings directly on the card — there is no **Configure** drawer to open, and each selection is saved the moment you make it. A user with read-only access on the proxy sees the two selected values as a summary instead of the option cards.
+Two terms are used throughout this page:
 
-Wherever a step resolves to a specific provider and model — a conditional route, a load-balancing pool entry, the primary itself, or a failover chain entry — an expandable row shows the same **model metadata panel**: the provider's endpoint, deployment type, and live health status; the model's context window, max output tokens, and per-million-token pricing (input, output, cached); and a note when the model is switched off. This standard panel appears at every selection point, so you can check a model's limits and pricing without leaving the screen.
+- **Smart Routing** is the section of the screen. It holds the routes, the **AI matching** setting, the **Default Models** and the **Fallback**, and it is read from top to bottom.
+- A **Conditional Route** is one rule or route inside Smart Routing. It sends the requests that match its condition to its own model. The route dialog is named **Add Conditional Route**.
+
+| Row of Smart Routing | What it does |
+|---|---|
+| **If** — the routes | The Conditional Routes, checked top to bottom. The first route that matches sends the request to its model, and nothing below it runs. **Add route** offers the match types **By task**, **By prompt meaning** and **By request rule**, and two templates, **Long prompts** and **By client header**. |
+| **AI matching** | The classifier that labels the prompt for **By task** routes, and the embedding model that compares the meaning for **By prompt meaning** routes. **By request rule** routes do not use it. |
+| **Otherwise** — Default Models | The models that serve a request that no route matched. One model, or a pool of models spread by an algorithm. |
+| **If it fails** — Fallback | The backup models. They are tried only when the chosen model fails. |
+
+**AI matching**, **Default Models** and **Fallback** are optional and are added with the buttons at the top of Smart Routing. Each can be removed again.
+
+Below Smart Routing the tab carries two more groups of settings that apply to *every* request rather than to one branch of it: a **Client "model" field** card, and the **Connection & Delivery Settings** group. The group has a **Connection** card (timeouts and the connection pool), a **Streaming** card (the Streaming switch, the client "stream" field and the stream limits), and the SSL/mTLS, outbound proxy and anonymous access cards. See [Connection and Delivery Settings](#connection-and-delivery-settings). The Client "model" field card holds its two settings directly on the card — there is no **Configure** drawer to open, and each selection is saved the moment you make it. A user with read-only access on the proxy sees the two selected values as a summary instead of the option cards.
+
+Wherever a step resolves to a specific provider and model — a Conditional Route, a Default Models pool entry, or a Fallback entry — an expandable row shows the same **model metadata panel**: the provider's endpoint, deployment type, and live health status; the model's context window, max output tokens, and per-million-token pricing (input, output, cached); and a note when the model is switched off. This standard panel appears at every selection point, so you can check a model's limits and pricing without leaving the screen.
 
 ## How a Target Is Chosen
 
 The gateway resolves the target for each request in **tiers**, stopping at the first one that yields a usable provider and model:
 
-1. **Conditional routes** — evaluated in order; the first match wins.
-2. **Default target group** — reached when no route matched: if a load-balancing pool is configured, its algorithm picks the active member; otherwise the single default provider and model is used. The AI Gateway list card follows the same rule: it shows the pool's first member when a pool is configured, otherwise the single default target.
-3. **Failover chain (error path)** — reached when the default target group is empty or unusable: the first usable chain entry is *promoted to primary* for this request, and the rest of the chain stays behind it as failover.
+1. **Smart Routing** — the Conditional Routes are evaluated in order; the first match wins.
+2. **Default Models** — reached when no route matched: if a pool of several models is configured, its algorithm picks the active member; otherwise the single default provider and model is used. The AI Gateway list card follows the same rule: it shows the pool's first member when a pool is configured, otherwise the single default target.
+3. **Fallback (error path)** — reached when the Default Models are empty or unusable: the first usable Fallback entry is *promoted to primary* for this request, and the rest of the Fallback stays behind it.
 4. **No suitable provider** — if no tier yields a target, the request is rejected with HTTP 503 and the message *"No suitable LLM provider found for this request"*.
 
-This means **any one tier on its own is a complete configuration**. A gateway with nothing but conditional routes works; so does one with nothing but a pool, or nothing but a failover chain. You only need to define the default provider and model if you want a fallback for requests that match no route — or if your routes and pool entries deliberately leave fields blank to inherit from it.
+The chosen model then answers through its **LLM Provider**. If it fails with a trigger status code (by default 5xx, 408 and 429), the gateway moves through **three fallback levels**, in this order:
+
+1. **The same target again** — retries on the same model, when retries are set (**Retries per step**).
+2. **The other models of the pool** — the other members of the same Default Models pool or of the same route pool. This level is skipped when **Try the other pool targets** is off, and a pool with one model has no other model to try. See [Try the Other Pool Targets](#try-the-other-pool-targets).
+3. **Fallback** — the Fallback models, in order. The first healthy one serves the request. With no Fallback models, the caller gets the error.
+
+A route does not move to another route when its model fails. A streaming request does not move to another target on an error; the error is returned.
+
+This means **any one tier on its own is a complete configuration**. A gateway with nothing but Conditional Routes works; so does one with nothing but Default Models, or nothing but a Fallback. You only need to define the Default Models if you want an answer for requests that match no route — or if your routes and pool entries deliberately leave fields blank to inherit from the default model.
 
 :::note What counts as "unusable"
-A candidate is skipped — and the next tier is tried — when its provider has been deleted or disabled, or when neither the entry nor the proxy-level default supplies a model. A matched conditional route whose target is unusable is skipped too, and evaluation continues with the next route.
+A candidate is skipped — and the next tier is tried — when its provider has been deleted or disabled, or when neither the entry nor the proxy-level default supplies a model. A matched Conditional Route whose target is unusable is skipped too, and evaluation continues with the next route.
 
 What is **not** skipped: a model that is switched off on the provider, a model the calling consumer is not allowed to call, or a modality mismatch. Those return an error on the selected target rather than silently rerouting you somewhere else — they are configuration or authorization problems you need to see, not conditions to route around.
 :::
 
 :::warning Routing with no target
-You can save the Routing tab with no target at all: no conditional route, no pool row, no failover row, and an empty default provider and model. The tab shows a warning. The proxy can be saved and deployed, but every request fails with HTTP 503 (`POLICY_ROUTING_AI_NO_SUITABLE_PROVIDER`) until you add a target. Deploy is not blocked.
+You can save the Routing tab with no target at all: no Conditional Route, no Default Models, no Fallback. The tab shows a warning. The proxy can be saved and deployed, but every request fails with HTTP 503 (`POLICY_ROUTING_AI_NO_SUITABLE_PROVIDER`) until you add a target. Deploy is not blocked.
 
 A definition that fills a target field but produces no target is still rejected on save. For example, a provider is selected but the model is empty and there is no list entry.
 :::
 
+## Creating an LLM Gateway with the Wizard {#creation-wizard}
+
+**AI Gateway → LLM Gateway** → **Create** opens a creation wizard instead of the plain proxy form. The wizard sets the routing at creation time, so you do not have to create the gateway first and then set its provider on the Routing tab. The first step, **Start**, asks how the gateway should route. Only the steps that the chosen path needs appear after it.
+
+| Start path | What it does | Steps |
+|---|---|---|
+| **One model** | Every request goes to one provider and model. | Start, Model, General, Client route, Review |
+| **Load-balance models** | Requests are spread over several models by an algorithm. If a model fails, the other models of the pool and then the fallback models are tried. | Start, Models, Fallback, General, Client route, Review |
+| **Smart Routing** | Each request goes to the best model by task, prompt meaning or a request rule. | Start, Default Models, Fallback, General, Client route, Review |
+| **Start blank** | The gateway is created without a model. Set its routing on the Routing tab; until then every request fails. | Start, General, Client route, Review |
+
+| Step | What you enter |
+|---|---|
+| **Start** | The path, from the four cards above. A panel on the right shows what the chosen path does. |
+| **Model** | The **LLM Provider** (required) and the **Model ID**. Leave the model empty to use the provider's default model. |
+| **Models** / **Default Models** | The **Algorithm** (Round Robin, Weighted, Least Latency, Random, Least Recently Used, Least Cost or Prefix Affinity) and the list of models, each with a **Display Name**, an **LLM Provider** and a **Model ID** (both required) and, for Weighted, a **Weight**. In the **Smart Routing** path the list is the Default Models, and the routes are added on the Routing tab after you save. |
+| **Fallback** | Optional. The backup models, in the order they are tried when the chosen model fails (5xx, 408, 429). Each entry needs a provider and a model. Without them, a failed request returns an error after the other models of the pool are tried. |
+| **General** | The **Name** (required), the **Description** and the **Category List**. |
+| **Client route** | How clients reach the gateway: at least one **Relative Path** (it must start with `/`), and optionally **Methods**, **Hosts** and **Headers**. The step shows the endpoint address of each environment. |
+| **Review** | A summary of the routing, the general information and the client route, with an **Edit** button for each. **Save** creates the gateway. |
+
+<Frame caption="Start step">
+  <img
+    src="/images/2027-01/llm-wizard-start.png"
+    alt="The four path cards on the Start step"
+    width="1000"
+    height="225"
+  />
+</Frame>
+
+<Frame caption="Smart Routing path — Default Models step">
+  <img
+    src="/images/2027-01/llm-wizard-smart-routing.png"
+    alt="Default Models step of the Smart Routing path: algorithm options and two model rows, with the request-flow panel on the right"
+    width="1000"
+    height="356"
+  />
+</Frame>
+
+<Frame caption="One model path — Review step">
+  <img
+    src="/images/2027-01/llm-wizard-review.png"
+    alt="Review step of the One model path: summary of routing, general information and client route, each with Edit"
+    width="1000"
+    height="394"
+  />
+</Frame>
+
+The gateway is created undeployed. After **Save**, the Routing tab of the new gateway opens; review the routing, then deploy it. You can still add Smart Routing, Default Models and Fallback later on the Routing tab.
+
 ## Conditional Routing
 
-A **Conditional Route** overrides the primary provider and model for requests that match a rule, a semantic pattern, or both — evaluated before the primary or the load-balancing pool. Routes are evaluated in order and the first match wins; if a matching route leaves its provider or model blank, it inherits the primary's. If no route matches, routing falls through to the load-balancing pool or the single primary as usual.
+A **Conditional Route** is one route inside **Smart Routing**. It overrides the Default Models for requests that match a rule, a semantic pattern, or both — evaluated before the Default Models. Routes are evaluated in order and the first match wins; if a matching route leaves its provider or model blank, it inherits the primary's. If no route matches, routing falls through to the load-balancing pool or the single primary as usual.
 
 | Field | Description |
 |---|---|
@@ -60,7 +133,7 @@ Each route has its own pool and its own balance state. Round Robin on one route 
 
 | Field | Description |
 |---|---|
-| **Algorithm** | The same seven algorithms as the Default Target Group: Round Robin, Weighted, Least Latency, Random, LRU, Least Cost, and Prefix Affinity. See [Load Balancing Across Equal-Priority Primaries](#load-balancing-across-equal-priority-primaries). |
+| **Algorithm** | The same seven algorithms as the Default Models: Round Robin, Weighted, Least Latency, Random, LRU, Least Cost, and Prefix Affinity. See [Load Balancing Across Equal-Priority Primaries](#load-balancing-across-equal-priority-primaries). |
 | **Affinity Key Header** and **Bounded Load Factor** | Shown for Prefix Affinity. Each route has its own values. Defaults: `session_id` and `1.25`. |
 | **Display Name** | The name of the target in the route list and in the pool summary. |
 | **LLM Provider** | Required for every target. |
@@ -72,7 +145,7 @@ Click **Add Target** to add a row. Saving is rejected when a target has no provi
 The route list and the route summary show **Target pool · algorithm · N targets** for a pool route. A route that was saved before this option existed opens as **Single target**. No migration is needed.
 
 :::note When a pool target fails
-Whether the other targets of the pool are tried is set by **Try the other pool targets** in the Error path settings. See [Try the Other Pool Targets](#try-the-other-pool-targets).
+Whether the other targets of the pool are tried is set by **Try the other pool targets** in the **Fallback** settings. See [Try the Other Pool Targets](#try-the-other-pool-targets).
 :::
 
 ### Semantic Matching
@@ -147,7 +220,7 @@ The **Classifier Provider** list shows every provider of the project. The list h
 
 These providers can classify:
 
-- OpenAI-compatible chat providers: OpenAI, Azure OpenAI, DeepSeek, Moonshot (Kimi), Zhipu, Mistral, Groq, Ollama, vLLM, xAI, the Google AI Studio OpenAI endpoint, Together, Fireworks, Cerebras, Hugging Face, OpenRouter, Perplexity, and NVIDIA NIM. A custom provider can classify when its **Adapter family** is `OPENAI_COMPATIBLE` or `VLLM`.
+- OpenAI-compatible chat providers: OpenAI, Azure OpenAI, DeepSeek, Moonshot (Kimi), Zhipu, Mistral, Groq, Ollama, vLLM, SGLang, xAI, the Google AI Studio OpenAI endpoint, Together, Fireworks, Cerebras, Hugging Face, OpenRouter, Perplexity, and NVIDIA NIM. A custom provider can classify when its **Adapter family** is `OPENAI_COMPATIBLE` or `VLLM`.
 - Anthropic, through the native Messages API.
 - TypeSafe Jev. See [TypeSafe Jev as Classifier](#typesafe-jev-as-classifier).
 
@@ -236,7 +309,7 @@ If the classifier fails, the request is not rejected. This is fail-open. The cla
 - The classifier model is switched off on its provider, or its ID is ambiguous. Apinizer makes no call and records the outcome `NO_PROVIDER`.
 - The classifier failed recently. After a timeout, an error, or `TRUNCATED`, Apinizer skips classifier calls for that proxy for 15 seconds. The outcome is `BACKOFF`. Redeploying the proxy clears the back-off.
 
-The request then continues down the list. If no route matches, the request goes to the Default Target Group.
+The request then continues down the list. If no route matches, the request goes to the Default Models.
 
 :::note Rules that depend on the model
 The proxy protection limit of the token rate limit, the semantic cache lookup, and the loop guard run in routing. They run once the provider and model are final and the model access list has let the caller through. When a classifier route wins, these rules use the model of the selected route. No rule runs with a guessed model.
@@ -281,7 +354,7 @@ The result shows:
 - The classifier label, outcome, latency, tokens, and cost. For a reasoning model, the tokens include the thinking tokens. If the provider does not report thinking tokens (for example Ollama or vLLM), Apinizer estimates them from the thinking text the model returns. For TypeSafe Jev, the result also shows the **Confidence**.
 - A table with one row for each route: the rule, the semantic score, the classifier answer, and the result. The result is **Selected**, **No match**, **Target unusable**, or **Not evaluated**. Hold the pointer over **Selected** to see the target provider and model.
 - For a pool route, the result is **Selected → Target pool · algorithm · N targets**. The gateway picks the target when the request arrives, so the test does not name a pool target.
-- The message "No route matched — the request goes to the Default Target Group" when no route matches.
+- The message "No route matched — the request goes to the Default Models" when no route matches.
 
 Rules other than **Estimated Request Token Count** need a real request. The test assumes that these rules match and shows them as `RUNTIME_ONLY`. A NOT over a rule that cannot be evaluated without a real request is shown as `INDETERMINATE`.
 
@@ -349,9 +422,11 @@ This rule applies to the primary target only. A failover leg keeps its own model
 
 | Option | Behavior |
 |---|---|
-| **Leave it absent** (default) | The body is forwarded without a `model` field. Providers that resolve the model from the URL or a deployment work this way. |
-| **Add the routing model** | The model selected by routing is added to the body. |
+| **Leave it absent** | The body is forwarded without a `model` field. Providers that resolve the model from the URL or a deployment work this way. Some providers reject a body without a model field. |
+| **Add the routing model** (default for new gateways) | The model selected by routing is added to the body. |
 | **Reject the request** | Requests without a `model` field are rejected with HTTP 400. |
+
+Gateways created before this version keep the previous behavior: **Leave it absent**.
 
 :::note Legacy Behavior
 Unset values keep the previous behavior: overwrite the model when the client sends one, leave it absent when the client doesn't. An existing gateway keeps working exactly as it did before, with no change required.
@@ -624,13 +699,13 @@ If every attempt to the provider (primary, retries and failover) fails on TLS, t
 
 | Situation | The client receives |
 |---|---|
-| A single-response request, and the provider answers with an error that does not start a failover (by default a 4xx other than 408 and 429, such as 400, 401 or 404) | The text of a known provider error if Apinizer recognizes the answer. Otherwise the status and the body of the provider, as the provider sent them |
-| A single-response request, and every target failed | The text of a known provider error if Apinizer recognizes the last answer. Otherwise the exhausted-targets text (HTTP 502 by default, **ERR-250**) |
-| A streaming request, and the last target answers with an HTTP error before its first chunk | The text of a known provider error if Apinizer recognizes the answer. Otherwise the provider-error text (**ERR-251**) with the real status of the provider |
+| A single-response request, and the provider answers with an error that does not start a failover (by default a 4xx other than 408 and 429, such as 400, 401 or 404) | The text of a known provider error if Apinizer recognizes the answer. Otherwise the provider-error text (**ERR-330**) with the real status of the provider. The text of the provider is not sent to the client |
+| A single-response request, and every target failed | The text of a known provider error if Apinizer recognizes the last answer. Otherwise the exhausted-targets text (HTTP 502 by default, **ERR-329**) |
+| A streaming request, and the last target answers with an HTTP error before its first chunk | The text of a known provider error if Apinizer recognizes the answer. Otherwise the provider-error text (**ERR-330**) with the real status of the provider |
 | A streaming request, and no target is left to try because the circuit breaker is open on every remaining target, or the cost cap (or a mix of the two) leaves every remaining target out | The exhausted-targets text (HTTP 502 by default) |
 | A streaming request, and every target is left out for another reason | The answer of that reason: the context window gives HTTP 400 with **ERR-311**, a stream policy gives HTTP 400 with **ERR-312**, and the budget of a Limit Plan gives HTTP 429 |
 
-The first row has two details. In **Standard** mode, if the client and the provider speak different API families (for example a Messages client and an OpenAI-format server), the body of an error that Apinizer does not recognize is put in the envelope of the client's family. The text stays the same. In **Pass-through** mode and for an additional endpoint, the answer is never changed.
+The first row has two details. In **Standard** mode, if the client and the provider speak different API families (for example a Messages client and an OpenAI-format server), the provider-error text is put in the envelope of the client's family. The same text applies in **Pass-through** mode, for an additional endpoint and for the error of a stored response replayed as a stream. The text of the provider stays in the **Response from Target API** copy of the traffic log and in the `#{aiProviderErrorBody}` and `#{aiProviderStatus}` variables. The status, the known provider errors and the `Retry-After` header are not changed.
 
 ### Known Provider Errors {#known-provider-errors}
 
@@ -647,11 +722,11 @@ Apinizer recognizes these provider errors on every path except **Pass-through** 
 - **ERR-311** also covers a context overflow that the provider reports. Before, only the check of the gateway itself used it. See [Context Window](#context-window).
 - A provider 401 or 403 becomes **ERR-318** only when the gateway holds the provider key. If the client brings its own key, the 401 or 403 of the provider stays as it is.
 - On a 429, Apinizer sends the `Retry-After` header of the provider to the client, so that the client SDK waits and retries.
-- An error that matches none of these keeps the text of ERR-251 or ERR-250.
+- An error that matches none of these keeps the text of ERR-330 or ERR-329.
 - You can change the text, the status code and the error code of each type on the **Error Messages** screen. The default text never contains the message of the provider.
 
-:::warning If you changed ERR-250 or ERR-251
-The new types come as new records. A text that you wrote for ERR-250 or ERR-251 does not apply to them. Write the same text for ERR-316, ERR-317, ERR-318 and ERR-319 if you want it for the recognized errors too. ERR-311 now also covers the context overflow that the provider reports.
+:::warning If you changed ERR-329 or ERR-330
+The new types come as new records. A text that you wrote for ERR-329 or ERR-330 does not apply to them. Write the same text for ERR-316, ERR-317, ERR-318 and ERR-319 if you want it for the recognized errors too. ERR-311 now also covers the context overflow that the provider reports.
 :::
 
 ### Error Format of the Client {#error-format}
@@ -667,6 +742,9 @@ The default error text is written in the format of the API that the client uses.
 - The `code` value in the default text is the status that the answer is sent with. For example, a request to a method that the gateway does not serve gets `405` in `code`.
 - A text that you wrote on the **Error Messages** screen is sent as written. Apinizer does not change its format.
 - When a stream reaches the limit of **Max Response Bytes** or **Max Chunks**, the stream ends with an error event. A Messages client receives it in the Anthropic format.
+- A request to the Messages endpoint can also be refused by the gateway before it reaches a provider, for example by a limit or an authorization rule. The default answer is then `application/json` in the Anthropic format. HTTP 429 gets the error type `rate_limit_error`, HTTP 403 gets `permission_error`, and HTTP 401 gets `authentication_error`. The text ends with the error code and the correlation ID, for example `AI token quota exceeded (errorCode: ERR-263, correlationId: …)`. Anthropic SDKs read these answers as their own rate limit, permission and authentication errors.
+- The gateway can also refuse a request to the Chat completions, Responses or models endpoint before it reaches a provider, for example by a limit, an authorization rule or a policy. The answer is then `application/json` in the OpenAI format: `{"error":{"message":"…","type":"…","param":null,"code":"…"}}`. The `type` follows the HTTP status. HTTP 429 gets `rate_limit_error`, HTTP 5xx gets `server_error` (HTTP 503 gets `service_unavailable_error`), and other 4xx statuses get `invalid_request_error`. The `code` is text. The message ends with the error code and the correlation ID. OpenAI SDKs read these answers as their own errors, for example `RateLimitError` for HTTP 429.
+- Before Apinizer selects a provider, it takes the format from the primary target of the proxy or from the failover target. It does not evaluate route conditions at this point. After Apinizer selects a provider, that provider decides the format. If the endpoint settings of the route differ from those of the primary target, the format of a refusal before the selection can differ from the format after it.
 
 ### Show the Answer of the Provider {#provider-answer-variables}
 
@@ -681,13 +759,13 @@ Both are empty when the provider did not answer, for example after a connection 
 
 To send the answer of the provider as it is:
 
-1. Open the error type on the **Error Messages** screen. Use the provider-error type (**ERR-251**), the exhausted-targets type (**ERR-250**) or one of the known types above.
+1. Open the error type on the **Error Messages** screen. Use the provider-error type (**ERR-330**), the exhausted-targets type (**ERR-329**) or one of the known types above.
 2. In **Error Response Rules**, click **Add Rule**.
 3. Leave the **Status Code** of the rule empty. An empty status means the real status of the provider.
 4. Write `#{aiProviderErrorBody}` as the template.
 5. Save the rule.
 
-The provider-error type (**ERR-251**) is also used for errors that do not come from the provider, for example a gateway configuration error (HTTP 400) or a failed model discovery. The variables are empty for these errors. A rule on ERR-251 with no status and only `#{aiProviderErrorBody}` as the template would therefore send an empty body for them. Give the rule a condition on the status, or use the variable inside a fuller template, for example a text that also names the status.
+The provider-error type (**ERR-330**) is also used for errors that do not come from the provider, for example a gateway configuration error (HTTP 400) or a failed model discovery. The variables are empty for these errors. A rule on ERR-330 with no status and only `#{aiProviderErrorBody}` as the template would therefore send an empty body for them. Give the rule a condition on the status, or use the variable inside a fuller template, for example a text that also names the status.
 
 :::warning The answer of the provider can leak information
 The message of a provider can contain parts of the prompt, internal host names or version details. With these variables, this information reaches the client. The **Error Messages** screen shows the same warning on every AI error. Use the variables only for a provider that you trust.
@@ -704,14 +782,14 @@ The detail drawer of a record in the AI traffic view shows each hop of the reque
 | Tab | What it shows |
 |---|---|
 | **Request from Client** | The request as the client sent it, with the key of the client. |
-| **Request to Target API** | The request that the gateway really sent to the provider: the address parameters, the headers and the body. A binary body shows the download marker. |
-| **Response from Target API** | The answer of the provider as it came: the status, the headers and the body, before the gateway translated it. For a stream that fails before its first chunk, this is the error answer of the provider. |
+| **Request to Model** | The request that the gateway really sent to the provider: the address parameters, the headers and the body. A binary body shows the download marker. |
+| **Response from Model** | The answer of the provider as it came: the status, the headers and the body, before the gateway translated it. For a stream that fails before its first chunk, this is the error answer of the provider. |
 | **Response to Client** | The answer that the client received. |
 
-- The key of the provider is always masked in **Request to Target API**. This covers the header and the query parameter that carry the key of each target, and a user name and password in the address. A target with a different key header, for example in a failover chain, is masked by its own header name.
+- The key of the provider is always masked in **Request to Model**. This covers the header and the query parameter that carry the key of each target, and a user name and password in the address. A target with a different key header, for example in a failover chain, is masked by its own header name.
 - The key that the client sends is visible in **Request from Client**. This is expected.
 - Each attempt of a failover has its own row, with its own request and its own answer. A connection error does not show the answer of the earlier attempt.
-- **Response from Target API** shows the answer of the provider even when the client received a different text, for example the default text of ERR-251. The provider answer is therefore available in the log without the template variables in [Show the Answer of the Provider](#provider-answer-variables).
+- **Response from Target API** shows the answer of the provider even when the client received a different text, for example the default text of ERR-330. The provider answer is therefore available in the log without the template variables in [Show the Answer of the Provider](#provider-answer-variables).
 - The size of the log body follows the log settings of the connector.
 - The response size of a streaming request is the number of bytes written to the client. The size is also counted when the client disconnects.
 
@@ -753,11 +831,22 @@ These checks run when you save the routing configuration itself — from the Rou
 If the pool members sit behind a layer that already makes its own KV-cache routing decision — such as llm-d or a GKE Inference Gateway — do not select Prefix Affinity. Pinning requests from Apinizer's side conflicts with that layer's own decision.
 :::
 
+### Latency Basis for Least Latency {#latency-basis}
+
+When you select **Least Latency**, the **Latency basis** setting appears. It sets which measurement ranks the pool members. You can set it on the Default Models and on each conditional route that uses a pool.
+
+| Option | Behaviour |
+|---|---|
+| **Response time (default)** | Unary requests count with their full response time. Streaming requests count with their time to first token. |
+| **Time to first token (TTFT)** | Only streaming requests count. A member whose last health check failed is skipped. Until a member completes a streaming request, requests go round robin. |
+
+Choose **Time to first token (TTFT)** for pools that serve mostly streaming chat. See [LLM Providers and Models](/en/ai-gateway/llm-providers#streaming-health-check) to measure TTFT with the optional streaming health check.
+
 **Least Cost** and **Least Latency** only take effect with **2 or more** pool members; with fewer, the pool silently uses Round Robin instead (the routing screen shows a warning when this applies to the current configuration).
 
 A pool member is skipped when its provider is deleted or disabled, or when it has no resolvable model — the pool simply load-balances across what remains. If nothing remains, routing falls through to the single default target and then to the failover chain.
 
-When you save the Default Target Group drawer from the screen, the screen clears the older proxy-level single default provider and model (the one shown with the **Single default** badge). The pool is then the only default target, so removing the last member leaves the group empty and routing goes to the failover chain. If a conditional route, pool member, or failover entry has an empty provider or model and used the cleared single default, the save is rejected: give that route or entry its own model. A routing written with APIops can still keep the single default. Then it is used as described above.
+When you save the Default Models drawer from the screen, the screen clears the older proxy-level single default provider and model (the one shown with the **Single default** badge). The pool is then the only default target, so removing the last member leaves the group empty and routing goes to the failover chain. If a conditional route, pool member, or failover entry has an empty provider or model and used the cleared single default, the save is rejected: give that route or entry its own model. A routing written with APIops can still keep the single default. Then it is used as described above.
 
 **Bounded-load protection**: for Prefix Affinity, if the target member's current load exceeds the pool average by more than the configurable **Bounded Load Factor** (default `1.25`), the request shifts to the next member instead — this keeps one popular conversation from overloading a single pool member. The load is the number of requests that are running on the member now.
 
@@ -778,7 +867,7 @@ With the **Sequential** and **Conditional** strategies, the members of the pool 
 
 ### Try the Other Pool Targets {#try-the-other-pool-targets}
 
-The **Try the other pool targets** switch is in the **Error path** (Failover) drawer. It decides what happens when the selected pool target fails. It applies to the Default Target Group and to every conditional route pool.
+The **Try the other pool targets** switch is in the **Fallback** drawer. It decides what happens when the selected pool target fails. It applies to the Default Models and to every conditional route pool.
 
 | Setting | Order of attempts |
 |---|---|
@@ -934,6 +1023,20 @@ A stored response can be read again with `GET /responses/{id}`:
 - Without `stream`, the answer is one JSON answer and goes through the response policies.
 - If the stream breaks after it started, the client receives an SSE error event.
 
+### When the Provider Does Not Serve the Endpoint {#endpoint-not-served-by-provider}
+
+Some providers do not offer every endpoint. For example, Anthropic has no embeddings, audio or Responses endpoint. Apinizer checks this before it calls the provider.
+
+- If a [failover](#failover-chains) target serves the endpoint, the request goes to that target. The target is chosen from the same candidates and with the same model access rules as a failover after a 5xx error. The remaining targets stay in the failover order.
+- A target whose model does not support the type of the endpoint is skipped.
+- If no target serves the endpoint, the client receives HTTP 404 with error code **ERR-315**. Apinizer does not call the provider.
+
+For example, add an OpenAI provider that serves embeddings to the failover list of an Anthropic proxy. A `POST` to `/v1/embeddings` is then answered by the OpenAI provider.
+
+:::note
+The gateway checks that the body of a JSON endpoint is a JSON object before it checks model access. A client without access to the model gets HTTP 400 for a body that is not a JSON object, not HTTP 403.
+:::
+
 ### Answers of Additional Endpoints {#additional-endpoint-answers}
 
 The gateway sends the body, the query string and the method of the client to the provider and returns the answer as it is. It does not translate the answer.
@@ -942,7 +1045,7 @@ The gateway sends the body, the query string and the method of the client to the
 - **Response policies:** A proxy with any active response policy, or with a request-side Personal Data Masking policy that restores the masked values in the answer, cannot relay the answer piece by piece, because the format of the answer is not known. The gateway reads the whole answer, and the policies work on it. This applies to text answers such as `application/json`, `text/event-stream`, `application/x-ndjson`, `application/xml` and `text/*`. An answer of a binary type (image, audio, video, `application/pdf`, `application/zip` and `application/octet-stream`) goes to the client unchanged.
 - **Accept header:** The gateway sends the `Accept` header of the client to the provider. Without one, it sends `application/json`.
 - **Limits:** The **Max Response Bytes** limit and the **Stream Idle Timeout** of the [Streaming card](#streaming-card) apply, as for a chat stream.
-- **Errors:** An error answer of the provider goes to the client as it came, in a streaming request too.
+- **Errors:** An error answer that Apinizer does not recognize reaches the client with the provider-error text (**ERR-330**) and the status of the provider, in a streaming request too. The text of the provider is not sent.
 - **Usage:** If the answer contains the usage of the provider, the gateway books it. If a complete answer contains no usage, the gateway books 0, as for a single-response request. If the answer is cut because the client or the provider disconnected, or because a limit was reached, the gateway books an estimate from the request and the bytes it read.
 - **Redirects:** A streaming request follows HTTP redirects, as a chat stream does. A header that carries the provider key under a custom name is not removed when the request follows a redirect. Use a provider address that does not redirect.
 

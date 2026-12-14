@@ -1,6 +1,6 @@
 ---
 title: "Consumers & Applications Management API"
-description: "Read a project's consumers and applications through the Management API, addressed by their consumer key or application key, reach their API clients and limit assignments as sub-resources, and create, update, suspend, archive, delete and manage the access and secret material of an application."
+description: "Read a project's consumers and applications through the Management API, addressed by their consumer key or application key, reach their API clients and limit assignments as sub-resources, and create, update, suspend, archive, delete and manage the access and secret material of an application. For a consumer you can also suspend it with its tokens invalidated, take it out of its organization, place and release legal holds, and manage its model access."
 ---
 
 ## Overview
@@ -39,10 +39,17 @@ The `/entitlements` sub-resources of earlier versions are removed. Access is def
 | `GET` | `/consumers/{consumerKey}` | One consumer, addressed by its consumer key; no secret material is ever included |
 | `GET` | `/consumers/{consumerKey}/api-clients` | Summary rows of the API clients owned by the consumer |
 | `GET` | `/consumers/{consumerKey}/limit-assignments` | Every limit assignment whose subject is the consumer |
+| `POST` | `/consumers/{consumerKey}/change-preview` | [Preview](/api-reference/consumers/crud/preview-consumer-change) what an update changes, without writing |
 | `POST` | `/consumers/{consumerKey}/actions/transfer-organization` | Move the consumer to another organization of the same project |
-| `POST` | `/consumers/{consumerKey}/actions/suspend` | Disable the consumer, reversibly; the same step as `actions/disable` |
+| `POST` | `/consumers/{consumerKey}/actions/remove-organization` | Take the consumer out of its organization, without moving it to another one |
+| `POST` | `/consumers/{consumerKey}/actions/suspend?invalidateTokens=` | Disable the consumer, reversibly; the same step as `actions/disable` |
 | `POST` | `/consumers/{consumerKey}/actions/resume` | Enable the consumer again; the same step as `actions/enable` |
-| `POST` | `/consumers/{consumerKey}/actions/revoke` | End the consumer permanently and keep its record (one-way) |
+| `GET` | `/consumers/{consumerKey}/legal-holds` | The consumer's legal holds, newest first |
+| `POST` | `/consumers/{consumerKey}/legal-holds` | Place a legal hold on the consumer |
+| `POST` | `/consumers/{consumerKey}/legal-holds/{holdId}/actions/release` | Release a legal hold |
+| `GET` | `/consumers/{consumerKey}/model-access` | The models the consumer may call |
+| `POST` | `/consumers/{consumerKey}/model-access/actions/grant` | Put the consumer on the access list of models |
+| `POST` | `/consumers/{consumerKey}/model-access/actions/revoke` | Take the consumer off the access list of models |
 
 `GET /consumers?organizationCode&enabledOnly&search&page&size&sort` sorts by `username,asc` by default; `sort` may also name `fullName` or `enabled`. `search` is a case-insensitive contains-match against username and full name.
 
@@ -59,7 +66,8 @@ The `/entitlements` sub-resources of earlier versions are removed. Access is def
 | `POST` | `/applications/{applicationKey}/actions/transfer-organization` | Move the application, the consumers it owns, and its subscriptions to another organization of the same project |
 | `POST` | `/applications` | Create an `INTERNAL` application (`201`, with `Location`) |
 | `PUT` | `/applications/{applicationKey}` | Update the application |
-| `DELETE` | `/applications/{applicationKey}` | Delete the application with its access rows |
+| `POST` | `/applications/{applicationKey}/change-preview` | [Preview](/api-reference/applications/preview-application-change) what an update changes, without writing |
+| `DELETE` | `/applications/{applicationKey}` | Delete the application with its access rows and its entries in model access lists |
 | `POST` | `/applications/{applicationKey}/actions/enable` | The same step as `actions/resume` |
 | `POST` | `/applications/{applicationKey}/actions/disable` | The same step as `actions/suspend` |
 | `POST` | `/applications/{applicationKey}/actions/archive` | End the application and keep its record (one-way) |
@@ -75,15 +83,87 @@ The `/entitlements` sub-resources of earlier versions are removed. Access is def
 
 `GET /applications?organizationCode&status&search&page&size&sort` sorts by `name,asc` by default; `sort` may also name `appStatus`. `status` is one of `ACTIVE`, `SUSPENDED`, `PENDING_DELETION`, `ARCHIVED`. `search` is a case-insensitive contains-match against the application name.
 
-### Consumer suspend, resume and revoke {#consumer-lifecycle}
+### Consumer suspend and resume {#consumer-lifecycle}
 
-Three actions change the lifecycle of a consumer. None takes a request body, and each answers `200` with a [write response](/api-reference/apiops-common-contract#write-responses): `result` is the consumer and `runtimeDeployment` reports the gateway push.
+Two actions change the lifecycle of a consumer. Neither takes a request body, and each answers `200` with a [write response](/api-reference/apiops-common-contract#write-responses): `result` is the consumer and `runtimeDeployment` reports the gateway push.
 
-- **Suspend** is the same step as `actions/disable`. It is reversible: the consumer and the tokens it was issued stay as they are, and traffic passes again after a resume.
+- **Suspend** is the same step as `actions/disable`. It is reversible: the consumer stays as it is, and traffic passes again after a resume. The tokens issued to its API clients work again after a resume, unless you send `invalidateTokens=true`. Then every token already issued stays invalid, also after a later enable. This is the **Deactivate** option of the Manager screen. `actions/disable` takes the same query parameter.
 - **Resume** is the same step as `actions/enable`.
-- **Revoke** is **one-way**. It disables the consumer, withdraws it from the gateways and re-pushes its API clients as revoked, so the tokens issued before the revoke stop working. The record stays and can still be read and deleted. A revoked consumer answers `409 lifecycleConflict` (`params.reason = consumerRevoked`) to `actions/enable`, `actions/resume` and `PUT`. Repeating the revoke is safe.
 
-A revoked consumer shows `"revoked": true` on `GET /consumers/{consumerKey}` and on the list. The field is absent on every other consumer, so a revoked consumer is not mistaken for a suspended one (`enabled` is `false` in both cases).
+There is no revoke action for a consumer. To end a consumer, suspend it with `invalidateTokens=true`, or delete it. A consumer that an earlier version revoked stays closed: it answers `409 lifecycleConflict` (`params.reason = consumerRevoked`) to `actions/enable`, `actions/resume` and `PUT`, and it can still be read and deleted. Such a consumer shows `"revoked": true` on `GET /consumers/{consumerKey}` and on the list. The field is absent on every other consumer, so a revoked consumer is not mistaken for a suspended one (`enabled` is `false` in both cases).
+
+### Remove a consumer from its organization {#remove-from-organization}
+
+`POST .../consumers/{consumerKey}/actions/remove-organization` takes the consumer out of its organization. The call has no body. The consumer stays as it is, enabled or not, with no organization. The API clients, legacy access rows and tokens that carried the organization lose it, and the consumer is redeployed. It answers `200` with the consumer.
+
+`409 lifecycleConflict` answers a consumer that is in no organization (`params.reason = transfer.noOrganization`), a consumer that directory synchronization manages, and a call made while a delete of the consumer or of its organization is in progress.
+
+### Legal holds {#legal-holds}
+
+A legal hold stops the deletion of a consumer and of its API clients and virtual keys while it is `ACTIVE`. A deactivate is still allowed. A release keeps the row, so who held what, when, and why it was lifted stays readable. A hold is addressed by its `holdId`, an opaque public id. These endpoints need the **Data Lifecycle** permission, not **Identity**: the authority to stop a deletion is not the authority to edit a consumer. A caller without it gets `404 resourceNotFound`. The admin project has no consumers: a call on it is `400 malformedRequest` (`params.reason = platformScopeNotSupported`). No endpoint on this surface needs an `Idempotency-Key` header.
+
+| Call | Needs | Behavior |
+|---|---|---|
+| `GET .../legal-holds?status&page&size` | **Data Lifecycle** at **View** | Newest first, released holds included. `status` is `ACTIVE` or `RELEASED`; absent lists both. Answers the [paged envelope](/api-reference/apiops-common-contract#pagination) |
+| `POST .../legal-holds` | **Data Lifecycle** at **Manage** | Places a hold and answers `201`. `reason` is required, `reference` (a case or ticket number) is optional |
+| `POST .../legal-holds/{holdId}/actions/release` | **Data Lifecycle** at **Manage** | Lifts an active hold and answers `200`. `reason` is optional and is stored as the release reason |
+
+The body of a place or release call:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `reason` | string | Required to place a hold. On a release, the optional release reason |
+| `reference` | string | A case or ticket number; used when you place a hold |
+
+A place without a `reason` is `400 malformedRequest` (`params.reason = legalHold.reasonRequired`). A second place while one hold is active is `409 lifecycleConflict` (`params.reason = legalHold.alreadyHeld`): a consumer has one active hold. A release of a hold that is no longer active is `409 lifecycleConflict` (`params.reason = legalHold.notActive`). A hold of another consumer or project is `404 resourceNotFound`, like one that does not exist.
+
+Each hold answers with these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `holdId` | string | The hold's public id |
+| `consumerKey` | string | The held consumer |
+| `status` | string | `ACTIVE` or `RELEASED` |
+| `reason` / `reference` | string | Why the hold was placed, and its case or ticket number |
+| `placedBy` / `placedAt` | string / timestamp | |
+| `releasedBy` / `releasedAt` | string / timestamp | Present once released |
+| `releaseReason` | string | The reason given on the release |
+
+### Model access {#model-access}
+
+These endpoints show which models a consumer, an API client or a virtual key may call, and put it on or take it off the access list of a model. They are the **Models** tab of the Manager screen. They exist for a consumer under `/consumers/{consumerKey}/model-access` and for an API client or virtual key under `/api-clients/{apiClientKey}/model-access`.
+
+- `GET` answers a plain array with one row for every model that an LLM gateway of the project can route to. It needs **Identity** at **View** in the project.
+- `POST .../actions/grant` and `POST .../actions/revoke` take the models in the body and answer `200` with a write response. `result` lists the models as they now stand, and `runtimeDeployment` reports the push of the providers that changed. They need **Identity** at **View** in the project and **AI Development** at **Manage** in the LLM provider's project. A provider the caller may not manage is `403` (`params.reason = modelAccessNotEditable`).
+- The admin project has no consumers: a call on it is `400 malformedRequest` (`params.reason = platformScopeNotSupported`). A client of a portal application is not on a project path and answers `404 resourceNotFound`.
+
+Deleting a consumer or an application removes its entries from the model access lists of every LLM provider, and the providers are deployed again. A save of a provider that still names a deleted subject is refused with `modelAclSubjectNotFound`; an upgrade removes the leftover entries once.
+
+Body of `grant` and `revoke`:
+
+```json
+{ "models": [ { "providerName": "openai-main", "modelId": "gpt-4o" } ] }
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `models[].providerName` | string | The name of the LLM provider |
+| `models[].modelId` | string | The model id |
+
+`grant` is the **Add to list** action. A model the subject already reaches is left as it is. A model that is off, or open to every caller, is `409 lifecycleConflict` (`params.reason = modelAccessModelOff` or `modelAccessListOff`). `revoke` is the **Remove from list** action. Only the subject's own entry goes: a model that it reaches through its chain stays reachable, with `access` = `THROUGH` in `result`. An unknown model is `404 resourceNotFound`.
+
+Each row has these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `providerName` / `modelId` / `displayName` | string | The model |
+| `modality` | enum | The model's modality |
+| `access` | enum | `OFF` (the model or its provider is off), `EVERYONE` (the model has no access list), `LISTED` (the subject is on the list itself), `THROUGH` (a link of its chain is on the list: its consumer or application, its organization or an ancestor) or `NOT_LISTED` |
+| `callable` | boolean | Whether the gateway lets the subject call the model |
+| `aclEnabled` | boolean | Whether the model has an access list |
+| `editable` | boolean | Whether the caller may change the model's list |
+| `via` | array | For `THROUGH`: the links that the list names, each with `type` and `name` |
+| `listedClients` | string[] | For a consumer on a `NOT_LISTED` model: the `apiClientKey` of the consumer's own API clients that the list names |
 
 ### Suspend and resume
 
@@ -119,6 +199,7 @@ The write step is the same one the consumer endpoints call, so a field, a status
 | `roleNameList` | array of string | Names of the roles of the application |
 | `metadata` | array | When sent, replaces the stored list. Secret values are write-only: a secret entry sent without a value is stored empty, so send the value to keep it. A `${var}` or `#{var}` value stays plain and the gateway resolves it. A duplicate or reserved key is `400`, as on a consumer |
 | `trafficLogDisabled` | boolean | Silences the traffic log connectors for the application's traffic |
+| owner settings | | `external`, `enabledEnvironment`, `geoLocationDataList`, `environmentDetailList`, `identityServiceType`, `identityServiceName` and `jwtRegeneratorServiceName`. See [Owner settings](#owner-settings) |
 | `organizationCode` | string | `POST`: the organization to file the application under. `PUT`: must name the current organization; a different code is `400 malformedRequest` (`params.reason = useTransferAction`) |
 
 A new application starts with the `client_credentials` grant type. `POST` answers `201` with a `Location` header and a [write response](/api-reference/apiops-common-contract#write-responses) whose `result` is the application.
@@ -127,7 +208,30 @@ A new application starts with the `client_credentials` grant type. `POST` answer
 
 **Archive.** `actions/archive` disables and withdraws the application's credentials, ends its subscriptions and re-pushes its API clients as revoked, so tokens already issued stop working. It is **one-way**: an archived application takes no later status change or write (`409 lifecycleConflict`, `params.reason = applicationArchived`), only a read or a delete. Use it for an application that cannot be deleted because it was promoted. `actions/revoke` is the same step as `actions/archive`. It answers with the application and `runtimeDeployment`, like suspend.
 
-**Delete.** `DELETE` removes the application with its access rows and answers a write response. A promoted application is `409 dependencyConflict` (`params.reason = notDeletable`); archive it instead. An application that still has related records is `409 dependencyConflict` with the blocker in `params.reason`.
+**Delete.** `DELETE` removes the application with its access rows and answers a write response. A promoted application is `409 dependencyConflict` (`params.reason = notDeletable`); archive it instead. An application that still has related records is `409 dependencyConflict` with the blocker in `params.reason`. Apinizer undeploys the application first. When a gateway does not confirm the undeploy, the call answers `409 lifecycleConflict` with `params.reason` = `AssetLifecycle.deleteUndeployFailed` and `params.deploymentResult` (one row for each pod, as in [Delete Consumer](/api-reference/consumers/crud/delete-consumer#error-response-409-conflict)), and the application stays. The call has no `force`; retry it when the gateways are reachable.
+
+### Owner settings {#owner-settings}
+
+A consumer and an application share these fields. They are the settings of the Consumer screen that the call did not carry before. A `GET` answer returns them under the same names, so you can send a `GET` answer back in a `PUT` and nothing changes.
+
+On a write, a field that you leave out (`null`) keeps the stored value. A list that you send replaces the stored list. Send an empty list to clear it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `external` | boolean | The record stands for an identity of an external system. `true` turns `enabledEnvironment` off, as the screen does |
+| `enabledEnvironment` | boolean | Whether the IP lists of `environmentDetailList` apply. A request that sets `external` and `enabledEnvironment` to `true` together is `400 malformedRequest` (`params.parameter` = `enabledEnvironment`, `params.reason` = `externalOwner`) |
+| `geoLocationDataList` | array | The allowed locations. Each item has `countryCode`, `countryName` and `cityName`. `countryName` is required. Without `cityName`, every city of the country is allowed. An empty list allows every location. A row without a country name is `400 malformedRequest` (`params.reason` = `countryNameRequired`) |
+| `environmentDetailList` | array | The IP allow list of each environment. Each item has `environmentName` and `ipList`. The environment must be in the project of the record. A row without a name is `400 malformedRequest` (`params.reason` = `environmentNameRequired`), and a name that is listed twice is `400 malformedRequest` (`params.reason` = `duplicateEnvironment`) |
+| `identityServiceType` | string | `SECRET_MANAGER`, `LDAP`, `DATABASE` or `API`. A read can also return `OIDC`: an identity synchronization sets it, and a write can only repeat it. `identityServiceName` without this field is `400 malformedRequest` (`params.reason` = `required`) |
+| `identityServiceName` | string | Name of the LDAP, database or API identity service of `identityServiceType`. A name resolves in the project of the record first, then in the administration project. `SECRET_MANAGER` takes no name (`params.reason` = `notApplicable`). A type that needs a name and gets none is `400 malformedRequest` (`params.reason` = `required`) |
+| `jwtRegeneratorServiceName` | string | Name of the API identity service that regenerates the JWT. An empty string removes it |
+
+The password of an environment is never returned. When you write `environmentDetailList`, the stored password of an environment that stays in the list is kept.
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | An environment name (`params.reason` = `environmentNotFound`) or an identity service name (`params.reason` = `identityServiceNotFound`) is not found. `params.name` is the name that you sent |
+| 400 | malformedRequest | A rule above is broken. `params.parameter` names the field and `params.reason` the rule |
 
 #### Application access {#application-access}
 
@@ -192,13 +296,15 @@ If the target organization is suspended, traffic for the owner (and, for an appl
 | `email` | string | |
 | `description` | string | |
 | `enabled` | boolean | |
-| `revoked` | boolean | `true` once the consumer was revoked with [`actions/revoke`](#consumer-lifecycle). Absent on every other consumer, also on the list |
+| `revoked` | boolean | `true` for a consumer that an earlier version revoked, see [Consumer suspend and resume](#consumer-lifecycle). Absent on every other consumer, also on the list |
 | `organizationCode` | string | The consumer's organization, by code — absent when the consumer belongs to none |
 | `expireDate` | timestamp | |
 | `trafficLogDisabled` | boolean | The consumer's traffic is not written to any traffic log connector. Read here; write it with [Create](/api-reference/consumers/crud/create-consumer) or [Update Consumer](/api-reference/consumers/crud/update-consumer). Absent on a record where it was never set. |
+| `retentionProfile` | enum | `NO_PAYLOAD` when the consumer's traffic is logged without content. Absent when the consumer follows the API proxy. See [Traffic logging of a consumer](#consumer-retention-profile) |
 | `ipList` | array of string | Allowed IP addresses |
 | `roleNames` | array of string | Names of the roles of the consumer |
 | `metadata` | array | Metadata entries. A secret entry carries its key and flags but no value |
+| owner settings | | `external`, `enabledEnvironment`, `geoLocationDataList`, `environmentDetailList`, `identityServiceType`, `identityServiceName` and `jwtRegeneratorServiceName`. See [Owner settings](#owner-settings) |
 
 No secret value, certificate or password ever appears here. You write them with the [Consumers API](/api-reference/consumers). That API also reads the [token settings](/api-reference/consumers/token-settings/get-consumer-token-settings) and the [names of the referenced secret material](/api-reference/consumers/secrets/get-consumer-secrets).
 
@@ -207,6 +313,20 @@ It silences the **traffic log connectors only** — Elasticsearch, Kafka, Syslog
 
 A consumer counts as silenced when **either** its own flag **or** its application's flag is on, so a `false` here does not on its own mean the consumer is being logged — check the owning application too.
 :::
+
+#### Traffic logging of a consumer {#consumer-retention-profile}
+
+`trafficLogDisabled` and `retentionProfile` together give the three choices of the **Traffic logging** setting:
+
+| Choice | `trafficLogDisabled` | `retentionProfile` |
+|---|---|---|
+| Follow the API proxy | absent or `false` | absent, `STANDARD` or `null` |
+| Log without content | absent or `false` | `NO_PAYLOAD` |
+| Do not log | `true` | not used |
+
+`NO_PAYLOAD` still writes the traffic record to the traffic log connectors, with metadata, status, duration, metrics and token counts, but with no body, header or query string. This holds also when the request fails or is blocked (rate limit, quota, access permission, expiry), and when the log target's option to log disabled fields on failure is on. It applies only after the identity of the consumer is verified. An API Client follows its owning consumer's choice. A stricter project or API proxy setting still wins.
+
+`STANDARD` and `null` are stored as absent. On a `PUT`, an omitted `retentionProfile` keeps the stored value. `NO_PERSIST` answers `400 malformedRequest` with `params.parameter` = `retentionProfile` and `params.reason` = `consumerRetentionProfileNotAllowed`. To stop logging, use `trafficLogDisabled`.
 
 ### Application — `200`
 
@@ -227,6 +347,7 @@ A consumer counts as silenced when **either** its own flag **or** its applicatio
 | `ipList` | array of string | Allowed IP addresses |
 | `roleNames` | array of string | Names of the roles of the application |
 | `metadata` | array | Metadata entries. A secret entry carries its key and flags but no value |
+| owner settings | | `external`, `enabledEnvironment`, `geoLocationDataList`, `environmentDetailList`, `identityServiceType`, `identityServiceName` and `jwtRegeneratorServiceName`. See [Owner settings](#owner-settings) |
 
 Writes other than the status actions return the application as `result` of a [write response](/api-reference/apiops-common-contract#write-responses); suspend, resume, enable, disable, archive and revoke return the application itself with `runtimeDeployment`.
 
@@ -237,8 +358,9 @@ Returned by `GET .../api-clients` for either owner. Identity and state only — 
 | Field | Type | Meaning |
 |---|---|---|
 | `apiClientKey` | string | Opaque public key |
-| `clientId` | string | The client's OAuth2 client id |
-| `name` | string | |
+| `kind` | enum | `API_CLIENT` or `VIRTUAL_KEY` |
+| `clientId` | string | The client's OAuth2 client id. Null for a virtual key, because its key is its bearer key and is never answered |
+| `name` | string | A virtual key's name; absent for an API client |
 | `operationalState` | enum | `DRAFT` \| `ACTIVE` \| `SUSPENDED` \| `REVOKED` — whether the operator currently allows this client to be used at all |
 | `readiness` | enum | `READY` \| `PENDING_SECRET` \| `UNRESOLVED_DEPENDENCY` — whether the client actually has what it needs to authenticate |
 | `validFrom` / `expiresAt` | timestamp | Validity window |
@@ -264,7 +386,7 @@ Returned by `GET .../limit-assignments` for either owner: every limit assignment
 }
 ```
 
-`size` defaults to 20 and is capped at 200 (see [Common Contract → Pagination](/api-reference/apiops-common-contract)).
+`size` defaults to 20 and is at most 200: a larger value is `400 malformedRequest` (`params.reason = pageSizeTooLarge`, `params.maxSize`), never cut silently (see [Common Contract → Pagination](/api-reference/apiops-common-contract)).
 
 ## Errors
 
@@ -273,12 +395,13 @@ Every error follows the [Common Contract's error envelope](/api-reference/apiops
 | Error key | When |
 |---|---|
 | `malformedRequest` | The admin (platform) project was addressed on a consumer path (`params.reason = platformScopeNotSupported`), a malformed `sort` value was sent, a transfer's `organizationCode` was blank or missing, or an application write was malformed (`params.reason` such as `required`, `bodyRequired`, `useTransferAction`, `accessListRequired`, `accessProjectNotApplicable`) |
+| `malformedRequest` (owner settings) | An owner settings rule was broken. `params.parameter` and `params.reason` name it, see [Owner settings](#owner-settings) |
 | `immutableField` | An application write tried to set or change `applicationKey` |
 | `resourceNotFound` | An unknown `consumerKey` / `applicationKey`, an unknown `organizationCode` (as a list filter, a create target or a transfer target), or an unknown access target, secret material, role or project (`params.reason = projectNotFound`); also a removal with nothing to remove (`materialNotAssigned`) or an edit of a target with no direct grant (`accessNotGranted`) |
 | `unsupportedSortField` | `sort` named a field this surface does not sort on |
 | `lifecycleConflict` | A transfer was refused: `params.reason` is one of `transfer.syncManaged`, `transfer.applicationTerminal`, `transfer.sameOrganization`, `transfer.targetOrganizationTombstoned`, `transfer.organizationDeleteInProgress`, or `deleteInProgress` (a delete of the owner itself is in progress) — see [Transfer to another organization](#transfer-to-another-organization) above |
 | `lifecycleConflict` (application writes) | `params.reason` is `applicationArchived` (the application is archived) or `accessAlreadyGranted` |
-| `lifecycleConflict` (consumer writes) | `params.reason` is `consumerRevoked`: the consumer was revoked, and `actions/enable`, `actions/resume` and `PUT` refuse it |
+| `lifecycleConflict` (consumer writes) | `params.reason` is `consumerRevoked`: an earlier version revoked the consumer, and `actions/enable`, `actions/resume` and `PUT` refuse it |
 | `dependencyConflict` | An application delete was refused: `notDeletable` for a promoted application, otherwise the blocker in `params.reason` |
 | `permissionDenied` | Authenticated, but the caller lacks the **Identity** permission at **View** (reads) or **Manage** (every write) |
 
@@ -286,7 +409,7 @@ See [Common Contract → Error keys](/api-reference/apiops-common-contract#error
 
 ## Permissions & Licensing
 
-- Reads (`GET`) require the **Identity** permission at **View**; every write on this page — the application writes, the lifecycle actions and the transfer action on either owner — requires it at **Manage**.
+- Reads (`GET`) require the **Identity** permission at **View**; every write on this page, the application writes, the lifecycle actions and the transfer action on either owner, requires it at **Manage**. The [legal hold endpoints](#legal-holds) need **Data Lifecycle** instead, and a [model access change](#model-access) also needs **AI Development** at **Manage** in the LLM provider's project.
 - No license module is required for anything on this page.
 - Consumers are project-scoped: the admin (platform) project is refused with `400 malformedRequest` (`params.reason = platformScopeNotSupported`). Applications also answer on the admin project's path, where a System Administrator reaches the administration project's applications and every `PORTAL` application, and Portal Business and Portal Manager reach `PORTAL` applications; any other caller gets `404 resourceNotFound` there. Creating an application and the access rows stay with the System Administrator on that path. See [Administration path and portal roles](#administration-path-and-portal-roles).
 - A project outside the caller's authorized scope is always `404 resourceNotFound`, never `403` — see [Common Contract → Telling 402, 403 and 404 apart](/api-reference/apiops-common-contract#telling-402-403-and-404-apart).
@@ -324,8 +447,8 @@ curl -X POST "https://apinizer.example.com/apiops/projects/finance/applications"
 curl -X POST "https://apinizer.example.com/apiops/projects/finance/applications/app_2d7e9b/actions/archive" \
   -H "Authorization: Bearer $TOKEN"
 
-# 7. Revoke a consumer for good (one-way)
-curl -X POST "https://apinizer.example.com/apiops/projects/finance/consumers/con_8f3a1c/actions/revoke" \
+# 7. Suspend a consumer and keep the tokens already issued invalid
+curl -X POST "https://apinizer.example.com/apiops/projects/finance/consumers/con_8f3a1c/actions/suspend?invalidateTokens=true" \
   -H "Authorization: Bearer $TOKEN"
 
 # 8. Move a consumer to another organization of the same project
@@ -337,7 +460,9 @@ curl -X POST "https://apinizer.example.com/apiops/projects/finance/consumers/con
 
 ## Related Documentation
 
-- [Consumer Organizations API](/api-reference/consumer-organizations) - Organizations, including suspend, resume and revoke-credentials
+- [Consumer Organizations API](/api-reference/consumer-organizations) - Organizations, including suspend and resume
+- [Applications API](/api-reference/applications) - Every application endpoint in one index, including the access, secret material and token settings calls
+- [Application Promotion](/api-reference/applications/promotion) - The production promotion of a portal application
 - [Consumers API](/api-reference/consumers) - Create, update, delete and manage the secret material of a consumer, addressed by `consumerKey`
 - [Credentials API (deprecated)](/api-reference/credentials) - The earlier surface, addressed by `username`
 - [API Clients API](/api-reference/api-clients) - The full API client shape and lifecycle behind the `api-clients` sub-resource on this page

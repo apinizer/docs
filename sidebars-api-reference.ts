@@ -28,6 +28,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "projects",
+            "projects/project-members",
             "projects/list-projects"
           ]
         },
@@ -51,18 +52,64 @@ const sidebars: SidebarsConfig = {
             "api-proxies",
             {
               "type": "category",
+              "label": "Access",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxies/access",
+                "api-proxies/access/list-api-proxy-access",
+                "api-proxies/access/grant-api-proxy-access",
+                "api-proxies/access/revoke-api-proxy-access"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "MCP",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxies/mcp",
+                "api-proxies/mcp/list-mcp-health-servers",
+                "api-proxies/mcp/list-mcp-health-history",
+                "api-proxies/mcp/preview-mcp-signin-impact"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Trace",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxies/trace",
+                "api-proxies/trace/list-trace-records",
+                "api-proxies/trace/get-trace-record",
+                "api-proxies/trace/list-trace-routing-logs",
+                "api-proxies/trace/start-ai-trace",
+                "api-proxies/trace/stop-ai-trace"
+              ]
+            },
+            {
+              "type": "category",
               "label": "CRUD Operations",
               "collapsed": true,
               "collapsible": true,
               "items": [
                 "api-proxies/crud/list-api-proxies",
                 "api-proxies/crud/get-api-proxy",
+                "api-proxies/crud/list-api-proxy-environment-variables",
                 "api-proxies/crud/create-api-proxy-from-url",
                 "api-proxies/crud/create-api-proxy-from-file",
                 "api-proxies/crud/create-ai-api-proxy",
                 "api-proxies/crud/create-mcp-api-proxy",
                 "api-proxies/crud/create-mcp-gateway-from-api-proxy",
                 "api-proxies/crud/create-a2a-api-proxy",
+                "api-proxies/crud/create-websocket-api-proxy",
+                "api-proxies/crud/create-api-proxy-from-spec-api",
+                "api-proxies/crud/copy-api-proxy",
+                "api-proxies/crud/update-api-proxy-from-api-creator",
+                "api-proxies/crud/preview-reparse-from-url",
+                "api-proxies/crud/preview-reparse-from-file",
+                "api-proxies/crud/preview-mcp-gateway-from-api-proxy",
                 "api-proxies/crud/update-api-proxy",
                 "api-proxies/crud/update-api-proxy-from-url",
                 "api-proxies/crud/update-api-proxy-from-file",
@@ -98,7 +145,8 @@ const sidebars: SidebarsConfig = {
               "items": [
                 "api-proxies/promotion",
                 "api-proxies/promotion/list-api-proxies-for-promotion",
-                "api-proxies/promotion/save-api-proxy-for-promotion"
+                "api-proxies/promotion/save-api-proxy-for-promotion",
+                "api-proxies/promotion/get-full-api-proxy"
               ]
             },
             {
@@ -226,6 +274,7 @@ const sidebars: SidebarsConfig = {
                 "policies/policies/policy-ai-a2a-call",
                 "policies/policies/policy-ai-context-integrity",
                 "policies/policies/policy-ai-dlp-guard",
+                "policies/policies/policy-ai-document-to-markdown",
                 "policies/policies/policy-ai-groundedness-guard",
                 "policies/policies/policy-ai-loop-guard",
                 "policies/policies/policy-ai-mcp-call",
@@ -293,6 +342,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "global-policies",
+            "global-policies/list-global-policy-usages",
             "global-policies/list-global-policies",
             "global-policies/get-global-policy",
             "global-policies/create-global-policy",
@@ -307,6 +357,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "policy-groups",
+            "policy-groups/list-policy-group-usages",
             "policy-groups/list-policy-groups",
             "policy-groups/get-policy-group",
             "policy-groups/create-policy-group",
@@ -378,6 +429,7 @@ const sidebars: SidebarsConfig = {
                 "consumers/crud/get-consumer",
                 "consumers/crud/create-consumer",
                 "consumers/crud/update-consumer",
+                "consumers/crud/preview-consumer-change",
                 "consumers/crud/change-consumer-password",
                 "consumers/crud/enable-consumer",
                 "consumers/crud/disable-consumer",
@@ -578,6 +630,8 @@ const sidebars: SidebarsConfig = {
           "items": [
             "consumer-organizations/consumer-organizations",
             "consumer-organizations/actions",
+            "consumer-organizations/members-and-join-requests",
+            "consumer-organizations/signups-domains-and-merge",
             {
               "type": "category",
               "label": "CRUD Operations",
@@ -589,6 +643,7 @@ const sidebars: SidebarsConfig = {
                 "consumer-organizations/crud/get-consumer-organization",
                 "consumer-organizations/crud/create-consumer-organization",
                 "consumer-organizations/crud/update-consumer-organization",
+                "consumer-organizations/crud/preview-consumer-organization-change",
                 "consumer-organizations/crud/delete-consumer-organization"
               ]
             }
@@ -707,6 +762,48 @@ const sidebars: SidebarsConfig = {
             "api-proxy-groups",
             {
               "type": "category",
+              "label": "Policies",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxy-groups/policies",
+                "api-proxy-groups/policies/list-group-policies",
+                "api-proxy-groups/policies/add-group-policy",
+                "api-proxy-groups/policies/update-group-policy",
+                "api-proxy-groups/policies/delete-group-policy"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Settings",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxy-groups/settings",
+                "api-proxy-groups/settings/update-group-global-setting",
+                "api-proxy-groups/settings/update-group-cors-settings",
+                "api-proxy-groups/settings/update-group-cache-settings",
+                "api-proxy-groups/settings/update-group-idempotency-settings",
+                "api-proxy-groups/settings/update-group-xml-error-template",
+                "api-proxy-groups/settings/update-group-json-error-template",
+                "api-proxy-groups/settings/update-group-forwarded-ip-header",
+                "api-proxy-groups/settings/update-group-maintenance-mode"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Access",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxy-groups/access",
+                "api-proxy-groups/access/list-api-proxy-group-access",
+                "api-proxy-groups/access/grant-api-proxy-group-access",
+                "api-proxy-groups/access/revoke-api-proxy-group-access"
+              ]
+            },
+            {
+              "type": "category",
               "label": "CRUD Operations",
               "collapsed": true,
               "collapsible": true,
@@ -715,6 +812,7 @@ const sidebars: SidebarsConfig = {
                 "api-proxy-groups/crud/create-api-proxy-group",
                 "api-proxy-groups/crud/delete-api-proxy-group",
                 "api-proxy-groups/crud/list-api-proxy-groups",
+                "api-proxy-groups/crud/list-api-proxy-group-endpoints",
                 "api-proxy-groups/crud/update-api-proxy-group"
               ]
             },
@@ -735,6 +833,16 @@ const sidebars: SidebarsConfig = {
             },
             {
               "type": "category",
+              "label": "Promotion",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-proxy-groups/promotion/list-api-proxies-of-group-for-promotion",
+                "api-proxy-groups/promotion/save-api-proxy-group-for-promotion"
+              ]
+            },
+            {
+              "type": "category",
               "label": "Group Memberships",
               "collapsed": true,
               "collapsible": true,
@@ -744,6 +852,231 @@ const sidebars: SidebarsConfig = {
                 "api-proxy-groups/api-proxies/remove-api-proxy-from-group"
               ]
             }
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Portal Management",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "portal-management",
+            "portal/portals",
+            {
+              "type": "category",
+              "label": "Accounts",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal-accounts-and-products",
+                "portal/portal-accounts",
+                "portal/portal-accounts-writes",
+                "portal/portal-accounts-requests"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "API Products",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal/portal-api-products",
+                "portal/portal-api-products-plans"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Content",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal/portal-content-categories",
+                "portal/portal-content-responsible-units",
+                "portal/portal-content-faqs"
+              ]
+            },
+            "portal/portal-promotion",
+            {
+              "type": "category",
+              "label": "Production Side (Cross-Instance)",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal-apps/portal-apps",
+                "portal-apps/api-products",
+                "portal/portal-peer-reports"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Reports",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal/portal-reports",
+                "portal/portal-reports-traffic",
+                "portal/portal-reports-usage",
+                "portal/portal-reports-products"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Subscriptions",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal/portal-subscriptions",
+                "portal/portal-subscriptions-actions"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Support",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "portal/portal-support",
+                "portal/portal-support-packages",
+                "portal/portal-support-package-options",
+                "portal/portal-support-requests",
+                "portal/portal-support-tickets",
+                "portal/portal-support-ticket-actions"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Administration",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "admin-apis",
+            "admin/identity-provider-checks",
+            "admin/ldap-providers",
+            "admin/ldap-connection-checks",
+            "admin/key-material-checks",
+            "admin/administration-writes",
+            "admin/user-management",
+            "admin/settings",
+            "admin/error-messages",
+            "admin/token-requests",
+            "admin/security-audit-logs",
+            "admin/audit-records"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Infrastructure",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "infrastructure-apis",
+            "infrastructure/external-vaults",
+            "infrastructure/otlp-connections",
+            "infrastructure/connection-checks",
+            "infrastructure/environment-details",
+            "infrastructure/cache-servers",
+            "infrastructure/kubernetes",
+            "infrastructure/scheduler-jobs",
+            "infrastructure/elasticsearch-monitor",
+            "infrastructure/quota-alerts",
+            "infrastructure/traffic-logs"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Promotion",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "promotion-apis",
+            "promotion/instances",
+            "promotion/remote-reads",
+            "promotion/mappings",
+            "promotion/executions",
+            "promotion/create-promotion-certificate"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "API Development",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "api-development-apis",
+            {
+              "type": "category",
+              "label": "Task Flows",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "api-development/task-flows",
+                "api-development/task-flow-executions",
+                "api-development/task-flow-schedule"
+              ]
+            },
+            "api-development/contracts",
+            "api-development/spec-apis",
+            "api-development/common-data-models",
+            "api-development/api-providers",
+            "api-development/database-providers"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "AI and Limits",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "ai-and-limits-apis",
+            {
+              "type": "category",
+              "label": "AI Monitoring",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "ai-and-limits/ai-reports",
+                "ai-and-limits/ai-traces",
+                "ai-and-limits/a2a-tasks",
+                "ai-and-limits/mcp-tool-approvals"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Presets and LLM Providers",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "ai-and-limits/preset-usages",
+                "ai-and-limits/llm-provider-usages-and-health"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "Limits",
+              "collapsed": true,
+              "collapsible": true,
+              "items": [
+                "ai-and-limits/limit-assignment-views",
+                "ai-and-limits/limit-plan-audience",
+                "ai-and-limits/limit-defaults"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Monitoring",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "monitoring",
+            "monitoring/active-alerts",
+            "monitoring/health-checks",
+            "monitoring/uptime-monitors",
+            "monitoring/alerts",
+            "monitoring/anomaly-detectors"
           ]
         },
         {
@@ -762,9 +1095,30 @@ const sidebars: SidebarsConfig = {
                 "mock-apis/crud",
                 "mock-apis/crud/list-mock-apis",
                 "mock-apis/crud/get-mock-api",
-                "mock-apis/crud/save-mock-api"
+                "mock-apis/crud/save-mock-api",
+                "mock-apis/crud/delete-mock-api"
               ]
             }
+          ]
+        },
+        {
+          "type": "category",
+          "label": "DB-2-API",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "db2apis/list-db2apis",
+            "db2apis/delete-db2api"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Script-2-API",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "script2apis/list-script2apis",
+            "script2apis/delete-script2api"
           ]
         },
         {
@@ -774,6 +1128,10 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "environment-variables",
+            "global-variables",
+            "policy-settings",
+            "reference-usages",
+            "predefined-values",
             {
               "type": "category",
               "label": "CRUD Operations",
@@ -808,7 +1166,8 @@ const sidebars: SidebarsConfig = {
                 "ip-groups/crud/delete-ip-group",
                 "ip-groups/crud/get-ip-group",
                 "ip-groups/crud/list-ip-groups",
-                "ip-groups/crud/update-ip-group"
+                "ip-groups/crud/update-ip-group",
+                "ip-groups/crud/preview-ip-group-change"
               ]
             },
             {
@@ -904,7 +1263,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "ai-gateway",
-            { "type": "category", "label": "LLM Providers", "collapsed": true, "collapsible": true, "items": ["llm-providers", "llm-providers/list-llm-providers", "llm-providers/get-llm-provider", "llm-providers/create-llm-provider", "llm-providers/update-llm-provider", "llm-providers/delete-llm-provider", "llm-providers/rename-llm-provider-model", "llm-providers/test-llm-provider-connection"] },
+            { "type": "category", "label": "LLM Providers", "collapsed": true, "collapsible": true, "items": ["llm-providers", "llm-providers/list-llm-providers", "llm-providers/get-llm-provider", "llm-providers/create-llm-provider", "llm-providers/update-llm-provider", "llm-providers/delete-llm-provider", "llm-providers/rename-llm-provider-model", "llm-providers/test-llm-provider-connection", "llm-providers/discover-llm-provider-models", "llm-providers/test-llm-provider-inference"] },
             { "type": "category", "label": "VectorDB Connections", "collapsed": true, "collapsible": true, "items": ["vector-dbs", "vector-dbs/list-vector-dbs", "vector-dbs/get-vector-db", "vector-dbs/create-vector-db", "vector-dbs/update-vector-db", "vector-dbs/delete-vector-db", "vector-dbs/test-vector-db-connection"] },
             { "type": "category", "label": "Knowledge Bases", "collapsed": true, "collapsible": true, "items": ["knowledge-bases", "knowledge-bases/list-knowledge-bases", "knowledge-bases/get-knowledge-base", "knowledge-bases/create-knowledge-base", "knowledge-bases/update-knowledge-base", "knowledge-bases/delete-knowledge-base", "knowledge-bases/reindex-knowledge-base", { "type": "category", "label": "Documents", "collapsed": true, "collapsible": true, "items": ["knowledge-bases/documents/upload-document", "knowledge-bases/documents/list-documents", "knowledge-bases/documents/get-document", "knowledge-bases/documents/delete-document", "knowledge-bases/reindex-knowledge-document"] }] },
             "limit-plans",
@@ -913,9 +1272,11 @@ const sidebars: SidebarsConfig = {
             "limit-assignments",
             "api-clients",
             "consumers-and-applications",
+            "applications",
+            "applications/promotion",
+            "applications/preview-application-change",
             "usage-reports",
             "identity-sync-runs",
-            "lifecycle-purge-runs",
             { "type": "category", "label": "AI Privacy Presets", "collapsed": true, "collapsible": true, "items": ["ai-privacy-presets", "ai-privacy-presets/list-ai-privacy-presets", "ai-privacy-presets/get-ai-privacy-preset", "ai-privacy-presets/create-ai-privacy-preset", "ai-privacy-presets/update-ai-privacy-preset", "ai-privacy-presets/delete-ai-privacy-preset"] },
             { "type": "category", "label": "AI Prompt-Guard Presets", "collapsed": true, "collapsible": true, "items": ["ai-prompt-guard-presets", "ai-prompt-guard-presets/list-ai-prompt-guard-presets", "ai-prompt-guard-presets/get-ai-prompt-guard-preset", "ai-prompt-guard-presets/create-ai-prompt-guard-preset", "ai-prompt-guard-presets/update-ai-prompt-guard-preset", "ai-prompt-guard-presets/delete-ai-prompt-guard-preset"] },
             { "type": "category", "label": "AI DLP Presets", "collapsed": true, "collapsible": true, "items": ["ai-dlp-presets", "ai-dlp-presets/list-ai-dlp-presets", "ai-dlp-presets/get-ai-dlp-preset", "ai-dlp-presets/create-ai-dlp-preset", "ai-dlp-presets/update-ai-dlp-preset", "ai-dlp-presets/delete-ai-dlp-preset"] },
@@ -927,15 +1288,30 @@ const sidebars: SidebarsConfig = {
         },
         {
           "type": "category",
+          "label": "Governance",
+          "collapsed": true,
+          "collapsible": true,
+          "items": [
+            "governance/get-deploy-gate-check",
+            "governance/governance-report"
+          ]
+        },
+        {
+          "type": "category",
           "label": "Reports",
           "collapsed": true,
           "collapsible": true,
           "items": [
             "reports",
+            "reports/saved-query-usages",
+            "reports/list-report-run-history",
             "reports/api-report",
             "reports/organization-api-data-model-access-report",
+            "reports/consumer-access-report",
             "reports/inactive-clients-report",
-            "reports/inactive-endpoints-report"
+            "reports/inactive-endpoints-report",
+            "reports/run-report-configuration",
+            "reports/search-saved-query"
           ]
         },
         {

@@ -1,250 +1,139 @@
 ---
 title: "API Based Throttling"
-description: "You can limit requests coming to APIs in short time intervals (seconds/minutes), provide DDoS protection, apply burst protection, and protect system resources"
+description: "Limit the number of requests an API Proxy accepts in short windows of seconds or minutes; requests over the limit are rejected with 429"
 ---
+
+import {Frame} from '@site/src/components/Frame';
 
 :::tip
 
-This document describes the detailed usage of a specific policy. If you are using Apinizer policy structure for the first time or want to learn the general working principles of policies, we recommend that you first read the [What is Policy?](/en/concepts/core-concepts/what-is-policy) page.
+This page covers a single policy. For how policies work in general, read [What is Policy?](/en/concepts/core-concepts/what-is-policy) first.
 
 :::
 
-# Overview
-
-API Based Throttling policy enables limiting requests coming to APIs in short time intervals (seconds, minutes). With this policy:
+## Overview
 
-* You can control the maximum number of requests allowed in a certain time period.
-* You can define special rate limits for different targets.
-* You can protect your APIs against overload.
-* You can apply rate limiting on a user basis or variable basis.
+API Based Throttling limits the number of requests an API Proxy accepts in a window defined in seconds or minutes. Counters are kept in Apinizer Cache, so all gateways in the same environment use the same counter. For long-term limits such as hours, days or months, use the [API Based Quota](/en/develop/policies/api-based-quota) policy.
 
-:::info
+### How It Works
 
-**Throttling:** Provides short-term (seconds/minutes) rate control, uses only cache, counters reset when system is restarted, ideal for burst protection and DDoS protection.
+1. If the policy is passive or its condition is not met, it is skipped.
+2. If **Apply by** is set, the variable's value is read from the request. If the value matches a row in the **Target-Specific Throttling Rules** table, that row's limit is used; otherwise the policy's main limit is used.
+3. The counter for the request is incremented by one in Cache. Counters are kept separately per environment, API Proxy, endpoint (if the policy is added to an endpoint) and **Apply by** value.
+4. If the number of requests in the window exceeds the limit, the request is rejected with ERR-224 (HTTP 429) and a `Retry-After` header is added to the response.
+5. If Cache cannot be reached, the **Action for Cache Connection Error** is applied.
 
-**Quota:** Manages long-term (hour/day/month) total usage limits, uses cache + database combination, provides persistent data storage, used for billing and subscription management.
+## Creating the Policy
 
-:::
+From the left menu, open **Global Policies** › **API Based Throttling** and click **Create**.
 
-## What is its Purpose?
+The new global policy form has the **General** and **Configuration** cards. **Conditions** and **Error Message Customization** are set on the policy page after the policy is saved.
 
-* **System Protection and Resource Management**: Protects backend systems against overload, prevents resource exhaustion, and ensures fair use of server capacity.
-* **DDoS and Bot Attack Prevention**: Ensures system security against DDoS attacks, bot traffic, and malicious request bombardment.
-* **Business Model and SLA Support**: Provides customized service levels for different user segments (Free, Premium, Enterprise), fulfills service level agreements.
-* **Cost Control and Performance Optimization**: Optimizes cloud service costs, limits unnecessary API calls, early detection of infinite loops and incorrect implementations.
+<Frame caption="New API Based Throttling policy: General and Configuration cards">
+<img src="/images/2027-01/access-throttling-form.png" alt="API Based Throttling create form: Name, Description, Show Limits in Response Header, Apply by, Permitted Message Count, Interval Time Amount and Unit, Target-Specific Throttling Rules table, Interval Window Type, Counting Mode, Limit Change Action and Cache settings" width="1000" />
+</Frame>
 
-## Working Principle
+## Form Fields
 
-1. **Request Arrival**: For each HTTP/HTTPS request arriving at the API Gateway, the request's source information (IP, user, API key, etc.) is detected.
-2. **Policy Check**: If the API-based Rate Limiting policy is active, the system checks in the following order:
-   * Is the policy active (active=true)?
-   * Is a Condition defined? If so, is the condition met?
-   * Is a Variable used or in default settings?
-3. **Throttling Key Creation and Counter Check**: A unique throttling key is created for each request (format: `throttling:{policy_id}:{apply_by_value}:{window}`). If Apply By parameter exists (IP address, username, API key, etc.), this value is included in the key. Current request counter is queried from cache. If Detail List is defined, it is compared with target value and the limit of the matching rule is used, otherwise default limit is applied.
-4. **Decision Making**:
-   **If Limit Not Exceeded:**
-   * Counter is incremented by 1 and written to cache synchronously.
-   * Request is forwarded to backend.
-   * If rate limit statistics is active, quota information is added to response headers (X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset).
-   
-   **If Limit Exceeded:**
-   * HTTP 429 (Too Many Requests) error is returned, flow is interrupted, goes to error line.
-   
-   **If there is cache access error:**
-   * **Action for Cache Connection Error** comes into play (Fail: the request is rejected with an error, Continue: the flow continues without rejecting the request).
-5. **Error Handling**: Returns customizable HTTP status code and error message for requests that do not comply with the policy rule.
+### General
 
-# Data Storage Strategy
+| Field | Description |
+|-------|-------------|
+| **Name** | Required. Up to 255 characters, cannot start with a space. While you type, availability is shown as **Available** / **Already exists**. |
+| **Description** | Optional. Up to 1000 characters. |
 
-API Based Throttling policy uses only cache-based storage for high performance:
+### Configuration
 
-**Cache - Single Tier:**
+| Field | Description |
+|-------|-------------|
+| **Show Limits in Response Header** | Off by default. When on, limit information is added to the response headers. See [Response Headers](#response-headers). |
+| **Apply by** | Optional. The variable whose value separates the counters (for example the client IP address, the username or a header). While empty it reads "Click to select a variable"; click it to select a variable. If not set, all requests to the API Proxy share one counter. For variables, see [Dynamic Variables](/en/concepts/core-concepts/dynamic-variables). |
+| **Permitted Message Count** | Required, at least 1. Number of requests accepted in one window. |
+| **Interval Time Amount** | Required, at least 1. Default 1. Length of the window in the selected unit. The form lays these fields out to read as "**Permitted Message Count** **per** **Interval Time Amount** **Interval Time Unit**", for example 100 requests per 3 minutes. |
+| **Interval Time Unit** | Required. **Second** or **Minute**. |
+| **Target-Specific Throttling Rules** | Optional. Limits that differ from the main limit for specific **Apply by** values. See [Target-Specific Rules](#target-specific-rules). |
+| **Interval Window Type** | Required. **Fixed** (default) or **Sliding**. See [Window Types](#window-types). |
+| **Counting Mode** | Required. **All requests** (default): requests rejected for exceeding the limit are also added to the counter. **Accepted only**: only accepted requests are counted. |
+| **Limit Change Action** | Required. What happens to the counter when the policy's limit differs from the limit recorded by the counter of the open window. See [Limit Change](#limit-change). Default **Leave unchanged**. |
+| **Cache Connection Timeout (Second)** | Required, at least 1. Default 3. Timeout of the counter request sent to Cache. |
+| **Action for Cache Connection Error** | Required. Action applied when Cache cannot be reached or returns an error. **Fail** (default): the request is rejected with ERR-226. **Continue**: the request continues without a limit check. |
 
-* All throttling counters are kept only in cache.
-* Updated synchronously on every API request.
-* Provides minimum delay and maximum performance.
-* In distributed systems, all Gateway instances share the same counters.
+### Target-Specific Rules
 
-**⚠️ Important: No Database Usage**
+Use the **Add** button next to the heading to add a row to the table. Each row has these columns:
 
-* Throttling policy does not write to database.
-* Data is temporary and automatically deleted when cache's TTL (Time-To-Live) duration expires.
-* When system is restarted, throttling counters are reset.
-* This design is sufficient for short-term rate control and provides maximum performance.
+| Column | Description |
+|--------|-------------|
+| **Target Value (User ID, IP, etc.)** | Required. The value compared with the **Apply by** value. |
+| **Regular Expression** | Off by default. When on, **Target Value** is used as a regular expression. |
+| **Permitted Message Count** | Required, at least 1. Number of requests in the window for this target. |
+| **Interval Time Amount** | Required, at least 1. Default 1. |
+| **Interval Time Unit** | **Second** (default) or **Minute**. |
 
-# Features and Capabilities
+The rules are used only when **Apply by** is set and its value in the request is not empty; the table is scanned from top to bottom and the first matching row is applied.
 
-## Basic Features
+- With **Regular Expression** off, the value must be exactly equal to **Target Value**.
+- With **Regular Expression** on, the expression is searched anywhere in the value. The expression must contain at least one capturing group `(...)` and the text captured by the first group must not be empty; otherwise the row does not match. All values that match the same regex row share one counter.
 
-* **Message Count Limit**: Determines the maximum number of requests allowed in a certain time period (minimum 1, integer).
-* **Flexible Time Range Support**: Define time periods on second and minute basis. Customizable time intervals with period length multiplier (e.g., 3 seconds, 5 minutes).
-* **Apply By Variable**: Determines which criterion throttling will be applied by (IP address, username, API Key, or any header/parameter/body value you choose). A separate counter is maintained for each variable value.
-* **Active/Passive Status Control**: Easily change the active or passive status of the policy (active/passive toggle). In passive state, the policy is not applied but its configuration waits ready for use.
-* **Conditional Application**: Determine in which situations the policy will be applied with Condition (e.g., only for specific endpoints or header values).
+**Interval Window Type**, **Counting Mode** and **Limit Change Action** are the policy's values for every row.
 
-## Advanced Features
+## How It Works in Detail
 
-* **Target-Based Different Limits (Detail List)**: Specify certain limits according to certain rules (user levels, IP ranges, API keys). Flexible target matches with regex support. Separate message count and time interval for each target.
-* **Interval Window Type Support**: SLIDING (Sliding Window) - Window is applied forward from each request time, more precise control is provided. FIXED (Fixed Window) - Counter is reset at certain time intervals, more performant.
-* **Counting Mode**: Determines whether requests rejected because the limit was already exceeded still consume the limit. By default (All requests), every request — accepted or rejected — increases the counter, matching Apinizer's historical behavior. It can instead be set to Accepted only, so that a rejected request never consumes the limit.
-* **Limit Change Action**: Determines what happens to the existing usage counter when the Message Count value is changed while the policy is already in use. By default (Leave unchanged), the counter is kept as it is and the new limit is checked against it from the next request on. It can instead be set to Clamp to previous limit, which caps the counter to the previous limit value, or to Reset — but only when the limit is raised, never when it is lowered.
-* **Cache Connection and Error Management**: Set cache server connection timeout duration (seconds). Determine behavior if cache is inaccessible: Fail (default, the request is rejected) or Continue (the request is not rejected).
-* **Rate Limit Statistics**: Show remaining quota information in response headers (X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset). Enables clients to track their own quotas.
-* **Distributed Architecture Support**: Multiple Gateway instances share the same counters thanks to centralized cache usage. Consistent rate limiting is provided regardless of which gateway the user connects to.
-* **Export/Import Feature**: Export policy configuration as a ZIP file. Import to different environments (Development, Test, Production) or API Proxies.
-* **Policy Group and Proxy Group Support**: Manage multiple policies within Policy Group and centralized update and deploy operations with policy usage in Proxy Group.
-* **Deploy and Versioning**: Versioning with Deployment History feature in API Proxies. See which API Proxies use it with global policy or Policy Group usage.
+### Counter Scope
 
-# Usage Scenarios
+- Counters are per environment and API Proxy. If the same global policy is used in several API Proxies, each API Proxy has its own counter.
+- If the policy is added to an endpoint, each endpoint has its own counter.
+- If **Apply by** is set, a separate counter is kept for each distinct value. Requests with an empty value share one counter.
+- With a limit of N, N requests are accepted in a window; request N+1 is rejected.
 
-API Based Throttling policy controls request rates to manage API traffic and protect system resources. The following example scenarios show how this policy can be applied in different usage situations. Each scenario is explained with a configuration example corresponding to a specific need.
+### Window Types
 
-| **Scenario** | **Situation** | **Solution (Policy Application)** | **Expected Behavior / Result** |
-|-------------|-----------|----------------------------------|-------------------------------|
-| **Simple API Rate Limiting** | You want to set a general rate limit for all users | Message Count: 100, Period: 1 Minute, Apply By: Empty, Interval Window Type: SLIDING | Each user can make maximum 100 requests per minute. All requests share the same limit |
-| **IP-Based Rate Limiting** | You want to set separate limit for each IP address | Apply By: `{client.ip}`, Message Count: 50, Period: 1 Minute | Each IP address can make maximum 50 requests per minute. IPs are counted independently |
-| **User Level-Based Different Limits** | You want to give higher limit to Premium users | Apply By: `{user.tier}`, Message Count: 100, Detail List: premium=1000/min, enterprise=5000/min, free=100/min | Free: 100 requests/min, Premium: 1000 requests/min, Enterprise: 5000 requests/min |
-| **Different Limits for Specific Endpoints** | You want to apply lower limit to resource-intensive endpoints | Policy 1: Message: 10/min, Condition: `{request.path} CONTAINS '/api/heavy'`. Policy 2: Message: 100/min, Condition: others | `/api/heavy/*` endpoints have 10 requests/min limit, other endpoints have 100 requests/min limit |
-| **API Key-Based Throttling** | You want to define separate quota for each API key and enable customers to track their quotas | Apply By: `{request.header.X-API-Key}`, Message Count: 500, Period: 60 Minutes, Show Rate Limit Statistics: Active | Each API key can make 500 requests per hour. Remaining quota is shown in response headers (X-RateLimit-Remaining) |
-| **Different Limits for Internal and External Users** | You want to give higher limit to requests from internal network | Apply By: `{client.ip}`, Message: 100/min (default), Detail List: 192.168.*=10000/min (regex), 10.*=10000/min (regex) | Internal network (192.168.*, 10.*) has 10000 requests/min limit, external users have 100 requests/min limit |
-| **Daily Quota with Burst Protection** | You want to apply both instant burst protection and daily total quota | Throttling Policy: 10 requests/second (SLIDING)<br />Quota Policy: 10000 requests/day (FIXED) | Throttling provides instant rate control (10 requests/sec), Quota controls daily total usage (10K requests/day). Both policies used together provide both short-term and long-term protection |
+| Interval Window Type | Behaviour |
+|----------------------|-----------|
+| **Fixed** | Windows are aligned to the clock; for example a 1-minute window renews at the start of every minute. The counter resets when the window ends. |
+| **Sliding** | Requests within the window length counted back from the moment the request arrives are counted. |
 
-# Configuring Policy Parameters
+For fixed windows, the time zone is taken from the `CACHE_QUOTA_TIMEZONE` environment variable of the Apinizer Cache server, or from the server's default time zone if it is not set.
 
-This section contains the fields and configuration steps used for creating a new **API Based Throttling** policy. Policy parameters determine by which criterion requests will be limited, how the time window will be calculated, and how the system will behave in limit exceedances.
+### Limit Change
 
-## Creating New API-Based Rate Limiting Policy
+When the policy's limit is changed, the counter of the open window is handled according to **Limit Change Action**:
 
-<img src="/images/develop/politikalar/new-throtling.png" alt="API Based Rate Limiting Policy" width="1000" />
+| Option | Behaviour |
+|--------|-----------|
+| **Clamp to previous limit** | If the counter is above the previous limit, it is lowered to the previous limit. A counter inflated by rejected requests therefore does not consume the new allowance when the limit is raised. |
+| **Reset** | If the limit was raised, the counter is reset. When the limit is lowered, the counter is not touched. |
+| **Leave unchanged** | The counter stays as it is. |
 
-## Configuration Steps
+### Response Headers
 
-| **Step** | **Description / Operation** |
-|----------|----------------------|
-| **Step 1: Going to Creation Page** | - Go to **Development → Global Settings → Global Policies → API Based Throttling** section from the left menu.<br />- Click the **[+ Create]** button at the top right. |
-| **Step 2: Entering Basic Information** | **Policy Status:** Shows Active/Passive status. New policies are active by default.<br /><br />**Name (Required):**<br />Example: `Production_API_Throttling`<br />- Enter a unique name, does not start with space.<br />- System automatically checks. Green check: available. Red X: existing name.<br /><br />**Description:**<br />Example: "100 request limit per minute for production environment"<br />- Max. 1000 characters.<br />- Describe the purpose of the policy. |
-| **Step 3: Variable Usage** | - In the action button area at the top of the page, you can use the **[&lt;&gt; Variable]** button to select dynamic values.<br />- Using context/global variable expressions, you can manage policy parameters with variable-based values instead of fixed values.<br />- This reduces manual update effort when values change and provides operational convenience.<br />- For detailed information, review [Dynamic Variables](/en/concepts/core-concepts/dynamic-variables). |
-| **Step 4: Configuring Throttling Settings** | **Show Rate Limit Statistics in Response Header:** Default value is closed.<br />- Activate/deactivate with toggle switch.<br />- When active, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` information is shown in response headers.<br /><br />**Application Variable (Apply By):** Default value is closed.<br />- Click "Select Variable" button.<br />- Determines which criterion throttling will be applied by.<br />- If variable is not selected, all requests share the same limit.<br /><br />**Message Count:** Required, Minimum: 1.<br />- Maximum number of requests allowed.<br />- Example: 100<br /><br />**Period Length:** Required, Minimum: 1.<br />- Multiplier of time interval.<br />- Example: 1<br /><br />**Time Unit:** Required<br />- Second, Minute<br />- Example: Minute<br /><br />⚠️ Note: Throttling policy is for short-term rate control. Use API Based Quota policy for hour or day-based long-term control. |
-| **Step 5: Defining Target-Based Rules (Optional)** | **Target-Based Throttling Rules:**<br />- Define special limits for different target values. Add new row by clicking **[+]** button.<br /><br />**Table Columns:**<br />- **Target Value:** Required. Variable value (e.g., "premium", "192.168.1.*", "test_user")<br />- **Regex Expression:** Whether target value is regex<br />- Toggle (Boolean)<br />- **Message Count:** Request limit for this target<br />- Number (Min: 1)<br />- **Period Length:** Time interval multiplier<br />- Number (Min: 1)<br />- **Time Unit:** Second/Minute/Hour/Day<br />- Dropdown<br /><br />**Usage Scenarios:**<br />- Higher limit for Premium users: `premium` → 1000 requests/minute<br />- Specific IP ranges: `192.168.*` (regex active) → 500 requests/minute<br />- Test users: `test_user` → 10000 requests/minute<br /><br />**Deletion:** Remove row with trash icon at end of row. |
-| **Step 6: Configuring Advanced Settings** | **Interval Window Type:** Required<br />- **SLIDING (Sliding Window):** Window is applied backwards from each request time, more precise control. Example: Request count in last 60 seconds.<br />- **FIXED (Fixed Window):** Resets at certain time intervals, more performant. Example: Counter resets at beginning of each minute.<br /><br />**Cache Connection Timeout:** Required, Minimum: 1 second, default: 3 seconds<br />- Connection timeout duration to cache server.<br />- Error management policy comes into play in timeout situation.<br />- Recommended: 1-3 seconds<br /><br />**Action for Cache Connection Error:** Required, default: Fail<br />- **Fail:** The request is rejected with an error.<br />- **Continue:** The request is not rejected and the flow continues.<br /><br />**Counting Mode:** Required, default: All requests<br />- **All requests:** Every request, accepted or rejected, increases the usage counter.<br />- **Accepted only:** Only requests that pass the limit increase the usage counter; rejected requests do not consume it.<br /><br />**Limit Change Action:** Required, default: Leave unchanged<br />- **Clamp to previous limit:** When the Message Count value is changed, the usage counter is capped to the previous limit value (not the new one).<br />- **Reset:** The usage counter is reset to zero, but only when the limit is raised — lowering the limit never resets it.<br />- **Leave unchanged:** The usage counter is left untouched when the limit changes.<br /><br />**Interval Window Calculation (FIXED):**<br /><br />**For intervals shorter than one minute (e.g., 10 seconds):**<br />- Formula: `Window Start = Minute Start + (Elapsed Periods × Period Duration)`<br />- Example: A request at 14:37:25, in 10-second period → belongs to 14:37:20-14:37:29 window<br /><br />**For intervals one minute or longer (e.g., 5 minutes):**<br />- Formula: `Window Start = Hour Start + (Elapsed Periods × Period Duration)`<br />- Example: A request at 14:37, in 5-minute period → belongs to 14:35:00-14:39:59 window<br /><br />**Performance Recommendation:** FIXED window should be preferred in high-traffic APIs. While SLIDING window does cache reading for each request, FIXED only increments counter and is more performant. |
-| **Step 7: Defining Condition (Optional)** | - Go to **Condition** tab.<br />- Conditions determine when the policy will be active.<br /><br />**Examples:**<br />- Environment-based: `Header = X-Environment, Operator = Equals, Value = production`<br />- API Key-based: `Header = X-API-Key, Starts With = PROD-`<br />- Endpoint-based: `Path = /api/admin/*`<br /><br />If no condition is defined, policy is always active<br /><br /> |
-| **Step 8: Error Message Customization (Optional)** | - Go to **Error Message Customization** tab.<br />- Customize the message to be returned when access is denied.<br /><br />**Default:**<br />`{ "statusCode": 429, "message": "Too Many Requests" }`<br /><br />**Custom:**<br />`{ "statusCode": 429, "errorCode": "THROTTLE_LIMIT_EXCEEDED", "message": "Your per-minute request limit has been exceeded. Please try again after 60 seconds." }` |
-| **Step 9: Saving** | - Click the **[Save]** button at the top right.<br /><br />**Checklist:**<br />Unique name. Required fields filled. At least one message count and time interval defined<br /><br />**Result:**<br />- Policy is added to the list.<br />- Can be connected to APIs.<br />- If global policy, automatically applied. |
+When the limit is exceeded, a `Retry-After` header is always added to the response. Its value is the number of seconds until the next request will be accepted; at least 1 and at most 86400 by default.
 
-For the description of **Conditions** and **Error Message Customization** panels, you can review the [Conditions](/en/concepts/core-concepts/what-is-policy#conditions) and [Error Message Customization](/en/concepts/core-concepts/what-is-policy#error-message-customization) sections on the [What is Policy?](/en/concepts/core-concepts/what-is-policy) page.
+With **Show Limits in Response Header** on, these headers are also added to accepted and rejected responses:
 
-For a complete guide on all layers, priority order and scenario examples of the error message configuration system, see the [Error Message Configuration Guide](/en/concepts/core-concepts/error-message-configuration) page.
-
-## Deleting Policy
-
-For the deletion steps of this policy and operations to be applied while in use, you can refer to the [Removing Policy from Flow](/en/develop/api-proxy-configuration/policy-management#removing-policy-from-flow) section on the [Policy Management](/en/develop/api-proxy-configuration/policy-management) page.
-
-## Exporting/Importing Policy
-
-For the export and import steps of this policy, you can refer to the [Export/Import](/en/admin/secrets-management/export-import) page.
-
-## Binding Policy to API
-
-For the process of how this policy will be bound to APIs, you can refer to the [Binding Policy to API](/en/develop/api-proxy-configuration/policy-management#adding-policy-to-flow) section on the [Policy Management](/en/develop/api-proxy-configuration/policy-management) page.
-
-## Advanced Features
-
-In this section, users gain more flexible, dynamic, and enterprise-level control by using the advanced management capabilities of the **API Based Throttling** policy.
-Thanks to advanced features such as variable management, target-specific rule definitions, conditional activation, and customizable error messages, policies can be dynamically adapted and optimized according to different scenarios.
-
-| **Feature** | **Description and Steps** |
-|-------------|-------------------------|
-| **Target Matching with Regex** | - Add a new row in Detail List table.<br />- Enter regex pattern in Target Value field (e.g., `premium_user_.*`).<br />- Activate Regex Expression toggle and define custom limit.<br />- This way, multiple targets are matched with a single rule. |
-| **Multiple Policy Combination** | - Assign multiple throttling policies to an API (e.g., burst protection + daily quota).<br />- First policy: 10 requests/second (SLIDING) - burst protection.<br />- Second policy: 10000 requests/day (FIXED) - daily quota.<br />- All policies work in order and complement each other. |
-| **Dynamic Variable Usage** | - Create custom header, JWT claim, or context variable.<br />- Select this variable in Apply By field (e.g., `{jwt.user_tier}`).<br />- A separate counter is maintained for each variable value, dynamic segmentation is provided. |
-
-# Tips and Best Practices
-
-## Things to Do and Best Practices
-
-| **Category** | **Description / Recommendations** |
-|--------------|-------------------------|
-| **Use Meaningful Names** | **Bad:** `policy1`, `rate-limit`, `throttle-test`<br />**Good:** `Standard_User_Throttle`, `Premium_Service_Limit`, `Emergency_Burst_Control` |
-| **Determining Limit Values** | **Bad:** Very low limits (5 requests/minute) - blocks normal users<br />**Good:** Limits according to real usage statistics (100 requests/minute)<br />**Best:** Determine optimal limits with A/B testing, evaluate user feedback, and continuously optimize with metrics |
-| **Window Type Selection** | **Bad:** Using FIXED for every scenario - lack of precise control<br />**Good:** FIXED if performance critical, SLIDING if precise control needed<br />**Best:** Adopt balanced approach using SLIDING for critical endpoints, FIXED for high-traffic endpoints |
-| **Apply By Variable** | **Bad:** Not using variable - all users share same limit<br />**Good:** IP-based throttling - separate counter for each IP<br />**Best:** Personalized limits with user ID or API Key, fair resource distribution and abuse prevention |
-| **Detail List Usage** | **Bad:** Single limit for all users - no flexibility<br />**Good:** Premium/Free distinction - two levels<br />**Best:** Multi-tier system (Free/Basic/Premium/Enterprise), dynamic groups with regex, custom limits for special customers |
-| **Rate Limit Headers** | **Bad:** Not showing headers - users experience limit exceedance unexpectedly<br />**Good:** Showing header only in external APIs<br />**Best:** Header active in all throttling, documented how clients will use it, retry-after information provided |
-
-# Using Throttling and Quota Policies Together
-
-Throttling and Quota policies complement each other and provide the most effective protection when used together:
-
-**Throttling (Short-Term Protection):**
-
-* Second/minute-based rate control
-* Instantly prevents burst attacks
-* Uses only cache, maximum performance
-* Affected by system restarts
-
-**Quota (Long-Term Protection):**
-
-* Hour/day/month-based total usage control
-* Billing and subscription management
-* Cache + database, persistent data
-* Reporting and analytics support
-
-**Example Combination:**
-
-```
-Throttling on API: 100 requests/minute (burst protection)
-
-Quota on API: 100,000 requests/month (subscription limit)
-```
-
-This way, you are protected against both instant attacks and long-term abuse.
-
-# Security Best Practices
-
-| **Security Area** | **Description / Warnings** |
-|--------------------|-------------------------|
-| **DDoS Protection** | Define low limits on second basis for burst protection (e.g., 10 requests/second).<br />Use Quota policy together with Throttling to prevent long-term attacks (e.g., Throttling: 10/sec + Quota: 10000/day).<br />Apply stricter limits for suspicious IPs.<br />Remember that if you only use Throttling, counters will reset when system is restarted. |
-| **API Key Leakage Protection** | Limit damage of leaked keys with API Key-based throttling.<br />Set up monitoring to detect abnormal usage patterns.<br />Apply key rotation strategy. |
-| **Cache Security** | Keep cache server in secure network.<br />Keep the Fail option (the default) for cache errors. |
-| **Conditional Limiting** | Apply stricter limits in production environment.<br />Create separate policies for Test/Dev environments.<br />Loose limits for internal IPs, strict limits for external IPs. |
-| **Monitoring and Alerting** | Continuously monitor 429 error rates.<br />Create alerts on limit exceedances.<br />Set up metrics to detect abnormal traffic increases. |
-
-# Things to Avoid
-
-| **Category** | **Description / Warnings** |
-|--------------|-------------------------|
-| **Very High Cache Timeout** | **Why to avoid:** Long wait when cache server doesn't respond, request latency increases, user experience worsens<br />**Alternative:** Use 1-3 second timeout, track cache health with monitoring, set up failover mechanism |
-| **Using Continue Mode Everywhere** | **Why to avoid:** Throttling is disabled in cache errors, security vulnerability occurs, abuse attacks can succeed<br />**Alternative:** Use Fail in critical systems, provide cache high availability, prefer Continue only in read-only APIs |
-| **Target Rules Without Variable** | **Why to avoid:** Detail List doesn't work without Apply By, target matching cannot be done, rules become ineffective<br />**Alternative:** Definitely define Apply By variable, match variable values with target values |
-| **Using Very Complex Regex** | **Why to avoid:** Regex is processed for each request, performance decreases, CPU usage increases, latency is added<br />**Alternative:** Use simple string matching, don't activate regex unless necessary, prefer prefix/suffix check |
-
-# Performance Tips
-
-| **Criterion** | **Recommendation / Impact** |
-|------------|------------------|
-| **FIXED Window Preference** | **Recommendation:** Use FIXED window in high-traffic APIs, prefer minute-based FIXED instead of second-based SLIDING<br />**Impact:** Cache reading decreases, transaction cost decreases, throughput increases by 20-40% |
-| **Cache Key Expiration** | **Recommendation:** Use appropriate TTL values in cache keys for throttling, add period duration + 10 second buffer (e.g., 70 second TTL for 60 second period)<br />**Impact:** Unnecessary data accumulation is prevented, cache memory usage is optimized, manual deletion of old window data is not needed |
-| **Detail List Optimization** | **Recommendation:** Limit Detail List to 10-15 rules, keep frequently used rules at top, do not use unnecessary regex<br />**Impact:** Rule matching speeds up, CPU usage decreases, average latency stays below 5ms |
-| **Cache Key Strategy** | **Recommendation:** Use short and unique key formats, do not add unnecessary information to key, optimize key expiration durations<br />**Impact:** Cache memory usage decreases, key lookup speeds up, performance increases |
-| **Monitoring and Tuning** | **Recommendation:** Collect throttling metrics (hit rate, rejection rate), analyze latency distribution, monitor cache performance<br />**Impact:** Bottlenecks are detected early, optimal configuration is determined, proactive optimization is done |
-
-# Frequently Asked Questions (FAQ)
-
-| **Category** | **Question** | **Answer** |
-|--------------|--------------|---------------|
-| **General** | Can multiple throttling policies be added to an API? | Yes, multiple throttling policies can be added.<br />For example, one policy can provide second-based burst protection (10 requests/second), while another can control daily total quota (10000 requests/day).<br />All policies work in order and if any one detects limit exceedance, request is rejected. |
-| **General** | Can Apply By be used without Detail List? | Yes, Apply By variable can be used alone.<br />In this case, the default limit defined in policy is applied for each variable value.<br />Detail List is used when you want to define different limits for specific variable values. |
-| **Technical** | Why is cache server necessary? | A centralized cache server is used to keep throttling counters.<br />Necessary for consistent counting in distributed systems (multiple Gateway instances).<br />Without cache, each Gateway keeps its own counter and limits cannot be applied correctly. |
-| **Technical** | Why are throttling data not written to database? | Throttling provides short-term (seconds/minutes) rate control and requires high performance.<br />Database write operation adds 5-20ms delay for each request, which breaks the purpose of throttling.<br />Cache-only approach works with less than 1ms delay.<br />Data is temporary and resets when system is restarted, which is acceptable for short-term limits.<br />If long-term usage tracking is needed, API Based Quota policy should be used. |
-| **Technical** | What happens to throttling counters when system is restarted? | Since throttling uses only cache, all counters are reset when system is restarted or cache is cleared.<br />This is by design and does not create problems for short-term rate control.<br />Since window durations are already short (seconds/minutes), it does not affect user experience.<br />If persistent counter needs to be kept, Quota policy should be used. |
-| **Usage** | Can I do hour or day-based throttling? | No. Only Second and Minute can be selected as the time unit in the Throttling policy.<br />If you need hour or day-based control, use API Based Quota policy.<br />Quota policy manages long-term limits more reliably with database support and provides persistence needed for billing. |
-| **Technical** | What is the difference between SLIDING and FIXED window? | SLIDING: Opens window backwards from each request moment (last 60 seconds). More precise control but more cache reading.<br />FIXED: Resets at certain time intervals (beginning of each minute). More performant but less sensitive to bursts. |
-| **Usage** | What happens if I don't show rate limit headers? | Policy works normally but clients cannot see their remaining quotas.<br />In this case, users only understand limit exceedance when they get 429 error.<br />If headers are active, clients can proactively adjust their request rates and better user experience is provided. |
-| **Usage** | What happens when user exceeds limit? | HTTP 429 (Too Many Requests) error is returned and request is not processed.<br />The response always carries a `Retry-After` header (in seconds) — the time remaining until the window closes, at least 1 and capped at a platform-wide ceiling (1 day by default, see note below) — regardless of whether rate limit headers are enabled.<br />If rate limit headers are active, X-RateLimit-Reset information in response also indicates when they can try again.<br />If custom error message is defined, that message is shown. |
-| **Usage** | Can I control what happens to current usage when I change the limit, or whether rejected requests count toward it? | Yes, with two independent settings in Advanced Settings. **Limit Change Action** controls the usage counter when the Message Count value is edited: by default (Leave unchanged) the counter is kept as it is; it can instead be set to Clamp to previous limit, or to Reset only when the limit is raised. **Counting Mode** controls whether requests rejected by the policy still consume the limit: by default (All requests) they do, matching historical behavior; setting it to Accepted only means a rejected request never consumes the limit. Example: a client has a limit of 5 and has already made 5 accepted and 5 rejected requests, so usage is 10 under All requests. If the limit is then raised to 8, Clamp to previous limit brings usage down to 5 (the previous limit), so exactly 3 more requests are allowed before the new limit is reached. |
-
-:::note Retry-After ceiling
-
-The `Retry-After` value is capped platform-wide so a client is never told to wait an unreasonably long time — 1 day by default, regardless of how long the throttling window actually is. An operator can change the ceiling with the `apinizer.limit.retryAfterClampSeconds` JVM system property on the Gateway (Worker); an invalid or non-positive value falls back to the 1-day default. This same ceiling also applies to the `Retry-After` header of the [API Based Quota](/en/develop/policies/api-based-quota) policy.
-
-:::
+| Header | Value |
+|--------|-------|
+| `RateLimit-Limit` | The limit. If the window is longer than 1 second, the window length in seconds is appended: for example `100;w=60`. |
+| `RateLimit-Remaining` | Remaining requests in the window. |
+| `RateLimit-Reset` | Seconds until the window renews. |
+| `X-RateLimit-Identity` | The **Apply by** value (URL encoded). Not added if the value is empty. |
+| `X-RateLimit-Type` | `FIXED` or `SLIDING`. |
+
+## Error Cases
+
+| Code | HTTP | Cause |
+|------|------|-------|
+| ERR-224 | 429 | The number of requests in the window exceeded the limit. |
+| ERR-226 | 500 | Cache could not be reached or returned an error, and **Action for Cache Connection Error** is **Fail**. |
+| ERR-225 | 500 | An unexpected error occurred while the policy was running. |
+
+To customize error responses, see the [Error Message Configuration Guide](/en/concepts/core-concepts/error-message-configuration).
+
+## Related Pages
+
+- [What is Policy?](/en/concepts/core-concepts/what-is-policy): conditions and error message customization
+- [Policy Management](/en/develop/api-proxy-configuration/policy-management): adding the policy to and removing it from an API Proxy flow
+- [Dynamic Variables](/en/concepts/core-concepts/dynamic-variables): selecting a variable for **Apply by**
+- [Export/Import](/en/admin/secrets-management/export-import): exporting and importing the policy
+- [API Based Quota](/en/develop/policies/api-based-quota)
+- [Time Restriction](/en/develop/policies/time-restriction)

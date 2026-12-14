@@ -1,0 +1,374 @@
+---
+title: "OTLP Connections"
+description: "Lists, reads, creates, replaces and deletes the OTLP connections of a project (the OpenTelemetry export sinks), previews a replace, and activates or deactivates a connection. Header values are never returned."
+---
+
+## Overview
+
+These calls expose the **Connections > OTLP Connections** screen. An OTLP connection is a native OpenTelemetry export sink: the gateways send spans and metrics to the collector it describes.
+
+| Call | Path |
+|------|------|
+| [List OTLP Connections](#list-otlp-connections) | `GET /apiops/projects/{projectName}/otlp-connections` |
+| [Get OTLP Connection](#get-otlp-connection) | `GET /apiops/projects/{projectName}/otlp-connections/{connectionName}` |
+| [Create OTLP Connection](#create-otlp-connection) | `POST /apiops/projects/{projectName}/otlp-connections` |
+| [Replace OTLP Connection](#replace-otlp-connection) | `PUT /apiops/projects/{projectName}/otlp-connections/{connectionName}` |
+| [Preview Change](#preview-change) | `POST /apiops/projects/{projectName}/otlp-connections/{connectionName}/change-preview` |
+| [Delete OTLP Connection](#delete-otlp-connection) | `DELETE /apiops/projects/{projectName}/otlp-connections/{connectionName}` |
+| [Set Status](#set-status) | `PUT /apiops/projects/{projectName}/otlp-connections/{connectionName}/status` |
+
+All calls follow the [Common Contract](/api-reference/apiops-common-contract).
+
+No call sends data to a collector. The **Test** button of the screen sends a real span, and it is not part of this API.
+
+## Authentication and permissions
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Who may call them |
+|-------|-------------------|
+| List, Get | **CONNECTIONS** view in the project, the system project manager, or the system administrator |
+| Create, Replace, Preview Change, Delete, Set Status | **CONNECTIONS** manage in the project, the system project manager, or the system administrator |
+
+Under `admin` as `projectName` (the connections of the Administration menu) only the system administrator is accepted. A caller without the permission gets the `404 resourceNotFound` of an unknown project, before the name or the body is read.
+
+## Scope and names {#scope}
+
+A connection is found only in the project of the path. A connection of another project answers `404 resourceNotFound` with `params.project` and `params.otlpConnection`, as an unknown name does. The name is exact and case-sensitive. When two connections of the project share a name, the call answers `400 malformedRequest` with `params.reason = ambiguousName`.
+
+OTLP connection names are unique in the whole installation and compared without regard to case. A name that any OTLP connection holds answers `409 duplicateName`. A new name must be usable as one path segment; see [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names).
+
+## Connection object {#connection-object}
+
+The body of Create and Replace, and the answer of Get.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Required |
+| description | string | Description |
+| enabled | boolean | `true` deploys the connection to the gateways. Default `true` |
+| endpoint | string | Collector base URL without the signal path, for example `http://collector:4318`. `${variable}` is allowed. Default `http://localhost:4318` |
+| protocol | string | `HTTP_PROTOBUF` (default) or `GRPC` |
+| gzipCompression | boolean | `true` compresses the export with gzip. Default `false` |
+| timeoutMs | integer | Timeout of one export call in milliseconds, at least `1`. Default `30000` |
+| headerList | array | Extra headers sent with every export. See below |
+| authHeaderName | string | Name of the auth header, for example `Authorization`. Empty: no auth header is sent |
+| authHeaderValue | string | Value of the auth header. `${variable}` is allowed. Write-only: never returned |
+| authHeaderValueSet | boolean | Read-only. `true` when an auth header value is stored |
+| maxQueueSize | integer | Span queue size of the batch processor, at least `1`. Default `2048` |
+| maxExportBatchSize | integer | Spans in one export batch, at least `1`. Default `512` |
+| scheduleDelayMs | integer | Delay between two span exports in milliseconds, at least `1`. Default `5000` |
+| metricExportIntervalMs | integer | Interval of the metric export in milliseconds, at least `1`. Default `60000` |
+
+Each item of `headerList`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Required header name |
+| value | string | Header value. `${variable}` is allowed. Write-only: never returned |
+| valueSet | boolean | Read-only. `true` when a value is stored for the header |
+
+The circuit breaker fields of other connection types do not exist on an OTLP connection. A replace keeps the stored ones.
+
+```json
+{
+  "name": "otel-collector",
+  "description": "Central collector",
+  "enabled": true,
+  "endpoint": "https://collector.observability.example.com:4318",
+  "protocol": "HTTP_PROTOBUF",
+  "gzipCompression": true,
+  "timeoutMs": 30000,
+  "headerList": [
+    { "name": "x-tenant", "valueSet": true }
+  ],
+  "authHeaderName": "Authorization",
+  "authHeaderValueSet": true,
+  "maxQueueSize": 2048,
+  "maxExportBatchSize": 512,
+  "scheduleDelayMs": 5000,
+  "metricExportIntervalMs": 60000
+}
+```
+
+### Secrets {#secrets}
+
+The auth header value and the extra header values are never returned: a read carries `authHeaderValueSet` and `headerList[].valueSet` instead. A stored header without a name is skipped by the gateway and is not returned; a replace drops it.
+
+In a body, an empty or absent `authHeaderValue` keeps the stored one. An extra header with an empty or absent `value` keeps the stored value of the header of the same name (case-insensitive). A stored header whose name is not in `headerList` is removed. A header with no stored match needs a value.
+
+A kept value goes only where it went before. When `endpoint`, `protocol` or `authHeaderName` differ from the stored ones, every kept secret must be sent again. Otherwise the call answers `400 malformedRequest` with `params.reason = secretReentryRequired`, `params.parameter` naming the first secret and `params.fields` naming all of them (for example `authHeaderValue` and `headerList[0].value`). Nothing is stored then. The same answer is given for a header that is stored more than once with different values and is sent without a value.
+
+## Write answer {#write-answer}
+
+Create, Replace, Delete and Set Status answer with the write envelope of the [Common Contract](/api-reference/apiops-common-contract#write-responses): `status`, the stored connection in `result` and the `runtimeDeployment` of the gateways. No `resourceVersion` is returned.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": { "name": "otel-collector", "enabled": true },
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+An enabled connection is deployed to the gateways, a disabled one is undeployed. `DEGRADED` means a gateway did not acknowledge; the change is stored all the same.
+
+## List OTLP Connections {#list-otlp-connections}
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/otlp-connections
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+Sorted by name. There is no `sort` parameter.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    { "name": "otel-collector", "description": "Central collector", "enabled": true }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc", "id,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Connection name |
+| description | string | Description |
+| enabled | boolean | `true` when the connection is active |
+
+## Get OTLP Connection {#get-otlp-connection}
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/otlp-connections/{connectionName}
+```
+
+### Response (200 OK)
+
+The [connection object](#connection-object), without secret values. It can be sent back unchanged to [Replace OTLP Connection](#replace-otlp-connection).
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName` |
+| 404 | resourceNotFound | The project or the connection is unknown, or the caller lacks the permission |
+
+## Create OTLP Connection {#create-otlp-connection}
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/otlp-connections
+```
+
+### Request Body
+
+The [connection object](#connection-object). `name` is required. A field that is left out takes the value of a new connection. The read-only flags are accepted and ignored.
+
+```json
+{
+  "name": "otel-collector",
+  "endpoint": "https://collector.observability.example.com:4318",
+  "protocol": "HTTP_PROTOBUF",
+  "authHeaderName": "Authorization",
+  "authHeaderValue": "Bearer COLLECTOR_TOKEN",
+  "headerList": [
+    { "name": "x-tenant", "value": "payments" }
+  ]
+}
+```
+
+### Response (201 Created)
+
+The [write answer](#write-answer). The `Location` header is the address of the new connection.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = body` or `name`, `reason = required`. `reason = invalidName` (the name cannot be one path segment; `params.character`). `reason = belowMinimum` (`timeoutMs`, `maxQueueSize`, `maxExportBatchSize`, `scheduleDelayMs` or `metricExportIntervalMs` below 1). `reason = required` for a header without a name (`headerList[i].name`) or without a value. `reason = nullElement` (a null element in a list) |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project is unknown, or the caller lacks the permission |
+| 409 | duplicateName | Any OTLP connection holds the name. Nothing is saved |
+
+## Replace OTLP Connection {#replace-otlp-connection}
+
+Replaces the whole connection. Send every field, as Get answers it. A field that is left out takes the value of a new connection.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/otlp-connections/{connectionName}
+```
+
+### Request Body
+
+The [connection object](#connection-object). The rules of Create and of [Secrets](#secrets) apply. A different `name` renames the connection.
+
+### Response (200 OK)
+
+The [write answer](#write-answer). The connection is deployed again, or undeployed when `enabled` is false.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | The refusals of Create, and `reason = secretReentryRequired` |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project or the connection is unknown, or the caller lacks the permission |
+| 409 | duplicateName | The new name is held by another OTLP connection |
+
+## Preview Change {#preview-change}
+
+Shows which fields a replace would change. It builds the connection exactly as the replace does and stores, deploys and sends nothing.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/otlp-connections/{connectionName}/change-preview
+```
+
+### Request Body
+
+The body of [Replace OTLP Connection](#replace-otlp-connection). An empty header value keeps the stored one and is no change. A secret that changes is listed with `masked = true` and without its value.
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "endpoint",
+      "label": "Endpoint",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "before": "http://localhost:4318",
+      "after": "https://collector.observability.example.com:4318",
+      "masked": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the update would save the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the record's fields. Each item has `section` (absent when there are no groups), `path`, `label`, `kind` (`ADDED`, `REMOVED` or `CHANGED`), `valueType`, `before`, `after` and `masked` |
+
+The items are described in [Preview Connection Change](/api-reference/infrastructure/connection-checks#preview-connection-change). A secret that changes is listed with `masked = true` and no value. No internal identifier is returned.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | A body that Replace refuses, `secretReentryRequired` included |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project or the connection is unknown, or the caller lacks the permission |
+| 409 | duplicateName | The new name is taken |
+
+## Delete OTLP Connection {#delete-otlp-connection}
+
+Deletes a connection. A `DELETE` takes no body.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/otlp-connections/{connectionName}
+```
+
+### Behavior
+
+- The connection is undeployed from the gateways and deleted, then removed from the records that use it (an environment's OpenTelemetry export, and other records). This is what the screen does.
+- A gateway that does not confirm the undeploy answers `409 lifecycleConflict` with `params.reason = AssetLifecycle.deleteUndeployFailed` and `params.deploymentResult`. Nothing is changed.
+- A user outside the caller's scope refuses the delete. Nothing is changed.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project or the connection is unknown, or the caller lacks the permission |
+| 409 | dependencyConflict | `params.reason = connectionInUse`: a user of the connection is outside the caller's scope. `params.usages` names the users the caller may see (`type`, `subType`, `name`, `projectName`; at most 5), and `total`, `otherProjects` and `noAccess` count the others. `connectionConfigException`: an environment binding could not be read. `connectionUsageUnreadable`: a usage could not be read |
+| 409 | lifecycleConflict | `params.reason = AssetLifecycle.deleteUndeployFailed` |
+| 503 | temporarilyUnavailable | `params.reason = scanBusy`: another usage scan is running. Try again |
+
+## Set Status {#set-status}
+
+Turns a connection on or off without sending the whole connection.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/otlp-connections/{connectionName}/status
+```
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| enabled | boolean | Yes | `true` activates the connection, `false` deactivates it |
+
+```json
+{ "enabled": false }
+```
+
+The stored connection is saved with that state and deployed (`true`) or undeployed (`false`), also when the state does not change. Every other field stays as stored.
+
+### Response (200 OK)
+
+The [write answer](#write-answer) with the connection in `result`.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = body` or `enabled`, `reason = required` |
+| 404 | resourceNotFound | The project or the connection is unknown, or the caller lacks the permission |
+
+## Related Documentation
+
+- [Infrastructure APIs](/api-reference/infrastructure-apis)
+- [Common Contract](/api-reference/apiops-common-contract)

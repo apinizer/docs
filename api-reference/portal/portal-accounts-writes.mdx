@@ -1,0 +1,321 @@
+---
+title: "Portal Account Writes"
+description: "Creates and replaces a portal account, closes, reopens and unlocks it, and deletes it. The status changes go through action calls that report whether anything changed, and a closed account releases its subscriptions and credentials."
+---
+
+## Overview
+
+These calls change the accounts of the **Portal > Accounts** screen. Reading is in [Portal Accounts](/api-reference/portal/portal-accounts); the decisions on account requests are in [Portal Account Requests](/api-reference/portal/portal-accounts-requests).
+
+| Call | Path |
+|------|------|
+| [Create Account](#create-account) | `POST /apiops/portals/{portalName}/accounts` |
+| [Replace Account](#replace-account) | `PUT /apiops/portals/{portalName}/accounts` |
+| [Disable Account](#disable-account) | `POST /apiops/portals/{portalName}/accounts/actions/disable` |
+| [Enable Account](#enable-account) | `POST /apiops/portals/{portalName}/accounts/actions/enable` |
+| [Unlock Account](#unlock-account) | `POST /apiops/portals/{portalName}/accounts/actions/unlock` |
+| [Delete Account](#delete-account) | `POST /apiops/portals/{portalName}/accounts/actions/delete` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The token's user needs the **MANAGE** action on the **Accounts** page of the Portal menu. See [Permissions](/api-reference/portal-accounts-and-products#permissions).
+
+## Addressing and bodies {#addressing}
+
+An account is addressed by its e-mail address, which is never part of the path (the Manager writes the path to its logs). It travels in the body as `email`. The address is compared ignoring case as a whole value, inside the portal of the path. An account of another portal answers `404 resourceNotFound` like an unknown address; two accounts of one address answer `400 malformedRequest` with `params.reason = ambiguousName`.
+
+The bodies are strict: a field the call does not know answers `400 unknownField`. No body has a property for a server-managed value (the password history, the session, the tokens, the failed sign-in counter or the lock), and a replace never changes the password. The fields that the single read answers and that a write cannot set (`organizationName`, `createdDate`, `untrusted`, `mustChangePassword`, `passwordChangedDate`, `lastLoginDate`, `passwordSet`, `unresolvedReferences`) are accepted and ignored, so an account read can be edited and sent back.
+
+Every write answers the account, as [Get Account](/api-reference/portal/portal-accounts#get-account) answers it, in `result`, with `changed` beside it. See [Write answers](/api-reference/portal-accounts-and-products#write-answer).
+
+## Create Account {#create-account}
+
+Adds an account to the portal.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/accounts
+```
+
+### Request Body
+
+```json
+{
+  "email": "dev.user@example.com",
+  "fullName": "Dev User",
+  "phone": "+90 555 000 00 00",
+  "description": "Integration lead",
+  "organizationCode": "acme",
+  "orgMembershipRole": "DEVELOPER",
+  "password": "ChangeMe-Initial-1",
+  "status": "CONFIRMATION_NEEDED"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| email | string | Yes | E-mail address of the account. It is trimmed and must be an e-mail address |
+| fullName | string | Yes | Full name, at most `50` characters |
+| phone | string | No | Phone number |
+| description | string | No | Description, at most `1000` characters |
+| organizationCode | string | Yes | Code of an organization of the Administration project |
+| orgMembershipRole | string | No | `OWNER`, `DEVELOPER` or `VIEWER`. A new membership gets `DEVELOPER` when it is left out |
+| password | string | Yes | Initial password. Write-only: it is never answered, and the portal's password policy applies |
+| status | string | No | `CONFIRMATION_NEEDED` (default) or `APPROVED` |
+
+What `status` does:
+
+- `CONFIRMATION_NEEDED`: the account waits for the e-mail confirmation of its owner. When the portal has an access URL and an e-mail connection, the portal e-mails the owner a confirmation link; otherwise no e-mail is sent and the owner gets a link at the first sign-in attempt. Confirming moves the account to `APPROVED`, or to `WAITING_FOR_APPROVEMENT` when the portal does not approve accounts automatically.
+- `APPROVED`: the way the accounts screen creates an enabled account. It grants access at once (the owner can sign in with the given password), and no e-mail is sent.
+
+Another status answers `400`. The account is created by the token's user.
+
+### Response (201 Created)
+
+The `Location` header is `/apiops/portals/{portalName}/accounts/lookup?email=...`.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "email": "dev.user@example.com",
+    "fullName": "Dev User",
+    "status": "CONFIRMATION_NEEDED",
+    "organizationCode": "acme",
+    "organizationName": "Acme Corp",
+    "orgMembershipRole": "DEVELOPER",
+    "createdDate": "2027-01-12T10:00:00Z",
+    "phone": "+90 555 000 00 00",
+    "description": "Integration lead",
+    "untrusted": true,
+    "mustChangePassword": false,
+    "passwordChangedDate": null,
+    "lastLoginDate": null,
+    "passwordSet": true
+  },
+  "changed": true
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `required` for `email`, `fullName`, `organizationCode`, `password` or the body; `invalidEmail` (`params.value`); `valueTooLong` (`params.maxLength`); `notSupported` for `status` (`params.value`, `params.supported`); the password policy refused the password (`params.parameter = password`, `params.reason = passwordPolicy.<rule>`, for example `passwordPolicy.minLength`, with the rule's own values beside it); two organizations of the code (`reason = ambiguousName`) |
+| 400 | unknownField | A field the body does not have, for example a token or `locked` |
+| 403 | permissionDenied | No manage permission on the Accounts page |
+| 404 | resourceNotFound | The portal is unknown, or the organization (`params.organization`) is unknown |
+| 409 | duplicateName | The address is taken. `params.reason` is `samePortal` (an account of this portal holds it) or `legacyAccountWithoutPortal` (an account that was created before portals were separate holds it; the lookup and the list do not show it) |
+| 503 | temporarilyUnavailable | The store cannot be written |
+
+## Replace Account {#replace-account}
+
+Changes the full name, phone, description and primary organization of an account.
+
+### Endpoint
+
+```
+PUT /apiops/portals/{portalName}/accounts
+```
+
+### Request Body
+
+```json
+{
+  "email": "dev.user@example.com",
+  "fullName": "Dev User",
+  "phone": "+90 555 000 00 01",
+  "organizationCode": "acme",
+  "orgMembershipRole": "OWNER"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| email | string | Yes | The key of the account. It is not changed. A missing or blank value answers `400 required` and nothing is read |
+| fullName | string | Yes | Full name, at most `50` characters |
+| phone | string | No | A left-out phone is cleared |
+| description | string | No | At most `1000` characters. A left-out description is cleared |
+| organizationCode | string | Yes | Code of an organization of the Administration project |
+| orgMembershipRole | string | No | `OWNER`, `DEVELOPER` or `VIEWER`. Left out keeps the stored role |
+| status | string | No | Read-only. Accepted only with the stored value (so a read can be sent back) |
+
+The password and the status do not change here: the status changes through the actions below. The save is the screen's: moving the account to another organization removes its membership row of the old organization, and the password, the session and the tokens are kept. No e-mail is sent. When the body holds the stored values, nothing is saved and `changed` is `false`.
+
+A value that a stored record already holds is not checked again against the length limits.
+
+### Response (200 OK)
+
+The body is the [write answer](/api-reference/portal-accounts-and-products#write-answer) with the account in `result`.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `required` for `email`, `fullName`, `organizationCode` or the body; `valueTooLong`; `readOnly` for `status` sent with another value than the stored one; two organizations of the code (`reason = ambiguousName`); demoting or moving the last active owner of an organization (`reason = lastOwner`) |
+| 400 | unknownField | A field the body does not have, for example `password` |
+| 403 | permissionDenied | No manage permission on the Accounts page |
+| 404 | resourceNotFound | The portal, the account or the organization is unknown |
+| 409 | lifecycleConflict | The account is closed (`DISABLED`) or rejected. `params.reason = accountNotActive`, `params.status`. Enable it, or approve its request, first |
+| 503 | temporarilyUnavailable | The store cannot be written |
+
+## State actions {#state-actions}
+
+[Disable](#disable-account), [Enable](#enable-account), [Unlock](#unlock-account) and [Delete](#delete-account) take the same body, which names the account:
+
+```json
+{
+  "email": "dev.user@example.com"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| email | string | Yes | The address of the account. A missing or blank value answers `400 malformedRequest` (`reason = required`); any other field answers `400 unknownField` |
+
+Disable, enable and unlock read the stored state first. When the account already is in the target state, nothing is written, no e-mail is sent and the answer says `changed: false`. A status that the action does not start from answers `409 lifecycleConflict` and nothing is written:
+
+| `params.reason` | When |
+|-----------------|------|
+| accountStatusConflict | The stored status offers no such transition. `params.action`, `params.status` and `params.from` (the statuses the action starts from) say which |
+| confirmationNeeded | The account is `CONFIRMATION_NEEDED`: only its e-mailed confirmation link moves it forward |
+
+## Disable Account {#disable-account}
+
+Closes an approved account (`APPROVED` to `DISABLED`): the owner can no longer sign in.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/accounts/actions/disable
+```
+
+### Behavior
+
+The close is the screen's save:
+
+- Every API product subscription of the account is rejected: its limit bindings are released and its access is undeployed from the gateways.
+- Every consumer credential of the account is disabled.
+- The owner is e-mailed that access was revoked (when the portal has an e-mail connection).
+- The owner's portal session ends.
+
+Enabling the account again does not restore the subscriptions and the credentials.
+
+### Response (200 OK)
+
+The [write answer](/api-reference/portal-accounts-and-products#write-answer) with the account, `status` `DISABLED`.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "email": "dev.user@example.com",
+    "fullName": "Dev User",
+    "status": "DISABLED",
+    "organizationCode": "acme",
+    "organizationName": "Acme Corp",
+    "orgMembershipRole": "OWNER",
+    "createdDate": "2027-01-05T08:30:00Z",
+    "passwordSet": true
+  },
+  "changed": true
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `email` is missing or blank, or two accounts hold it |
+| 403 | permissionDenied | No manage permission on the Accounts page |
+| 404 | resourceNotFound | The portal or the account is unknown |
+| 409 | lifecycleConflict | See [State actions](#state-actions). The account must be `APPROVED` (or already `DISABLED`) |
+| 503 | temporarilyUnavailable | The store cannot be written |
+
+## Enable Account {#enable-account}
+
+Reopens a closed account (`DISABLED` to `APPROVED`): the owner can sign in again.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/accounts/actions/enable
+```
+
+### Behavior
+
+The reopen is the screen's save. It clears the failed sign-in counter and the lock that belonged to the closed account. A portal session from before the close does not come back, so the owner signs in again. The subscriptions and the credentials that the close rejected or disabled stay so. No e-mail is sent.
+
+An account request (`WAITING_FOR_APPROVEMENT`, `REJECTED`) is approved with [Approve Account Request](/api-reference/portal/portal-accounts-requests#approve-account-request). A `CONFIRMATION_NEEDED` account moves forward only through its e-mailed link.
+
+### Response (200 OK)
+
+The [write answer](/api-reference/portal-accounts-and-products#write-answer) with the account, `status` `APPROVED`.
+
+### Errors
+
+The same as [Disable Account](#disable-account). The account must be `DISABLED` (or already `APPROVED`).
+
+## Unlock Account {#unlock-account}
+
+Reopens an account that the failed sign-in threshold locked.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/accounts/actions/unlock
+```
+
+### Behavior
+
+The lock and the failed sign-in counter are cleared, and the login records of the portal get an "account unlocked" row signed by the token's user. The status does not change: a closed account stays closed. When the account is neither locked nor has a failed sign-in counted, nothing is written and `changed` is `false`. No e-mail is sent. The answer does not carry the lock state.
+
+### Response (200 OK)
+
+The [write answer](/api-reference/portal-accounts-and-products#write-answer) with the account.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `email` is missing or blank, or two accounts hold it |
+| 403 | permissionDenied | No manage permission on the Accounts page |
+| 404 | resourceNotFound | The portal or the account is unknown |
+| 503 | temporarilyUnavailable | The store cannot be written |
+
+## Delete Account {#delete-account}
+
+Deletes an account. This is the screen's delete: the account and its subscription access-list history are removed.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/accounts/actions/delete
+```
+
+The delete is a `POST` with the address in the body, because the address is never part of a path.
+
+### Behavior
+
+An account that is still a member of a consumer organization is not deleted. This is narrower than the screen, which deletes such an account and leaves its membership rows behind. Remove the account from the organizations first (for the last active `OWNER`, another `OWNER` is needed first). No e-mail is sent.
+
+### Response (204 No Content)
+
+No body. The account is not kept anywhere: a repeat of the call, or an address the portal does not have, answers `404`.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `email` is missing or blank, or two accounts hold it |
+| 403 | permissionDenied | No manage permission on the Accounts page |
+| 404 | resourceNotFound | The portal or the account is unknown |
+| 409 | dependencyConflict | The account is a member of consumer organizations. `params.reason = accountHasMemberships`, `params.portal`, `params.organizations` (the codes, at most `5`) and `params.membershipCount` |
+| 503 | temporarilyUnavailable | The store cannot be written |

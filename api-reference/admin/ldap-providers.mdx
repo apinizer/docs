@@ -1,0 +1,406 @@
+---
+title: "LDAP Providers"
+description: "Lists, reads, creates, replaces and deletes the LDAP identity providers of a project, and previews what an update would change. The LDAP connection is given by name."
+---
+
+## Overview
+
+These calls manage the LDAP identity providers of a project (**Identity > LDAP Providers**), the directory sources that consumers and organizations are synchronized from. A provider is addressed by its exact name. The save and the delete are the screen's: the provider is deployed to the gateways, its sync is scheduled when enabled, and a delete releases the consumers it synced. No call reaches an LDAP server; to check the directory, use the [Identity Provider Checks](/api-reference/admin/identity-provider-checks).
+
+| Call | Path |
+|------|------|
+| [List LDAP Providers](#list-ldap-providers) | `GET /apiops/projects/{projectName}/ldap-providers` |
+| [Get LDAP Provider](#get-ldap-provider) | `GET /apiops/projects/{projectName}/ldap-providers/{providerName}` |
+| [Create LDAP Provider](#create-ldap-provider) | `POST /apiops/projects/{projectName}/ldap-providers` |
+| [Update LDAP Provider](#update-ldap-provider) | `PUT /apiops/projects/{projectName}/ldap-providers/{providerName}` |
+| [Delete LDAP Provider](#delete-ldap-provider) | `DELETE /apiops/projects/{projectName}/ldap-providers/{providerName}` |
+| [Preview LDAP Provider Change](#preview-ldap-provider-change) | `POST /apiops/projects/{projectName}/ldap-providers/{providerName}/change-preview` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Calls | Who may call |
+|-------|--------------|
+| List, Get | **IDENTITY** view in the project, and the system project manager. Manage without view is not enough |
+| Create, Update, Preview | **IDENTITY** manage in the project, and the system project manager |
+| Delete | **IDENTITY** manage in the project, the system project manager and the system administrator |
+
+The providers of the Administration are addressed with `admin` as `projectName`, for the system administrator only. Anyone else answers `404 resourceNotFound`, as for an unknown project. A provider is found only in the project of the path.
+
+## LDAP Provider fields {#fields}
+
+The body of create, update and preview, and the answer of get, is one object.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| name | string | Yes | Unique name in the project, case-insensitive. It must be [path-safe](/api-reference/apiops-common-contract#path-safe-names) |
+| description | string | No | Description |
+| ldapAuthenticationType | string | Yes | `SIMPLE` (sign-in user pattern) or `ADVANCED` (user search) |
+| connectionName | string | Yes | Name of the LDAP connection. See [Connection scope](#connection-scope) |
+| simpleConfigUsername | string | Yes, unless `ldapAuthenticationType` is `ADVANCED` | Sign-in user pattern |
+| ldapUserObjectClass | object | No | How users are searched and read |
+| ldapGroupObjectClass | object | No | How groups are searched and read |
+| ldapOuObjectClass | object | No | How organization units are searched and read. Same shape as `ldapGroupObjectClass` |
+| ldapSyncProfile | object | No | Sync settings |
+
+`ldapUserObjectClass`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Object class of a user. Default `inetOrgPerson` |
+| customFilter | string | Extra LDAP filter |
+| userBaseDN | string | Base DN of the user search |
+| searchScope | string | `OBJECT`, `ONE_LEVEL` or `SUBTREE` |
+| fullNameAttribute | string | Default `cn` |
+| loginNameAttribute | string | Default `uid` |
+| passwordAttribute | string | Name of the password attribute (a name, not a secret). Default `userPassword` |
+| firstNameAttribute | string | Default `givenName` |
+| lastNameAttribute | string | Default `sn` |
+| emailAttribute | string | Default `mail` |
+| membershipAttribute | string | Default `isMemberOf` |
+| attributesToFetchList | array of string | Extra attributes to read |
+| uniqueIdAttribute | string | Attribute that holds a stable identifier |
+| accountStateAttribute | string | Attribute that holds the account state |
+| accountStateMode | string | How the account state attribute is read: `AD_USER_ACCOUNT_CONTROL`, `BOOLEAN_TRUE_DISABLED`, `TIMESTAMP_PRESENT_DISABLED` or `NS_ACCOUNT_LOCK` |
+
+`ldapGroupObjectClass` (and `ldapOuObjectClass`):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Object class of a group. Default `groupOfUniqueNames` |
+| customFilter | string | Extra LDAP filter |
+| groupBaseDN | string | Base DN of the group search |
+| searchScope | string | `OBJECT`, `ONE_LEVEL` or `SUBTREE` |
+| groupNameAttribute | string | Default `cn` |
+| memberAttribute | string | Default `uniqueMember` |
+| memberStrategy | string | How member values are read: `USER_DN` (default) or `USER_LOGIN` |
+| membershipSource | string | `AUTO`, `USER_ATTRIBUTE`, `GROUP_MEMBER`, `DN_CONTAINMENT` or `OU_AND_GROUP` |
+| attributesToFetchList | array of string | Extra attributes to read |
+| uniqueIdAttribute | string | Attribute that holds a stable identifier |
+| syncEnabled | boolean | Whether the sync reads these entries |
+
+`ldapSyncProfile`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| enabled | boolean | Whether the scheduled sync runs. Default `false` |
+| syncCronExpression | string | Quartz cron expression of the scheduled sync |
+| syncDeactivationMode | string | What the sync does to a consumer the source no longer lists: `DISABLE` (default), `DELETE` or `NONE` |
+| syncFilter | object | Which users, groups and roles the sync takes. Each of `users`, `groups` and `roles` is a rule with `include`, `exclude`, `matchType`, `matchField` and `caseSensitive` |
+| scopeExitPolicy | string | What the sync does to a consumer that leaves the scope of the filter: `LEAVE`, `DISABLE` or `TOMBSTONE` |
+| deactivationThresholdPercent | integer | The sync does not deactivate when more than this percent of the consumers would be deactivated |
+| deactivationThresholdCount | integer | The sync does not deactivate when more than this many consumers would be deactivated |
+| disableDestructiveReconcileWithoutStableId | boolean | Turns off disable and delete when the source gives no stable identifier |
+| baseOuDn | string | Base DN of the organization units the sync reads |
+
+No internal identifier is part of the body. The sync state (the last run, a run in progress) is kept by an update and is not part of it.
+
+### Connection scope {#connection-scope}
+
+`connectionName` names an LDAP connection of the project or of the Administration (for an Administration provider, of any project). The nearest scope wins: the provider's own project, then the Administration (for an Administration provider: the Administration, then any project). Two connections of one name in one scope answer `400 malformedRequest` with `params.reason = ambiguousName`. A name that resolves to no connection the caller may use answers `400 malformedRequest` with `params.reason = referenceNotResolved`.
+
+`connectionName` is empty in a read when the stored connection is not one the provider may use. An update that leaves it empty keeps the stored connection, so the answer of a read can be sent back as it is.
+
+## List LDAP Providers {#list-ldap-providers}
+
+Lists the LDAP providers of a project. Each row is the name, the description and the authentication type; get answers every field of one.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ldap-providers
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are sorted by name.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "corp-directory",
+      "description": "Corporate directory",
+      "ldapAuthenticationType": "ADVANCED"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc"]
+}
+```
+
+## Get LDAP Provider {#get-ldap-provider}
+
+Reads every field of one LDAP provider, for example before you send it back changed with [Update](#update-ldap-provider).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/ldap-providers/{providerName}
+```
+
+### Response (200 OK)
+
+The body is the object of [LDAP Provider fields](#fields). The name must match exactly (case-sensitive).
+
+```json
+{
+  "name": "corp-directory",
+  "description": "Corporate directory",
+  "ldapAuthenticationType": "ADVANCED",
+  "connectionName": "corp-ldap",
+  "ldapUserObjectClass": {
+    "name": "inetOrgPerson",
+    "userBaseDN": "ou=people,dc=example,dc=com",
+    "loginNameAttribute": "uid",
+    "emailAttribute": "mail",
+    "membershipAttribute": "memberOf"
+  },
+  "ldapGroupObjectClass": {
+    "name": "groupOfNames",
+    "groupBaseDN": "ou=groups,dc=example,dc=com",
+    "memberAttribute": "member",
+    "memberStrategy": "USER_DN"
+  },
+  "ldapSyncProfile": {
+    "enabled": true,
+    "syncCronExpression": "0 0 2 * * ?"
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two providers of the name (`params.reason = ambiguousName`) |
+| 404 | resourceNotFound | The project is not visible to the caller, or the name is unknown (`params.ldapProvider`) |
+
+## Create LDAP Provider {#create-ldap-provider}
+
+Adds an LDAP provider to the project. The save is the screen's: the provider is deployed to the gateways and its sync is scheduled when enabled. `runtimeDeployment` reports the deploy.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/ldap-providers
+```
+
+### Request Body
+
+The object of [LDAP Provider fields](#fields). The required fields are `name`, `ldapAuthenticationType`, `connectionName` and, unless the type is `ADVANCED`, `simpleConfigUsername`.
+
+```json
+{
+  "name": "corp-directory",
+  "ldapAuthenticationType": "SIMPLE",
+  "connectionName": "corp-ldap",
+  "simpleConfigUsername": "uid={0},ou=people,dc=example,dc=com"
+}
+```
+
+### Response (201 Created)
+
+The `Location` header is the address of the new provider. The body is the [write envelope](/api-reference/apiops-common-contract#write-responses): `result` is the provider as get answers it.
+
+```json
+{
+  "status": "SUCCESS",
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "revision": 12,
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  },
+  "result": {
+    "name": "corp-directory",
+    "ldapAuthenticationType": "SIMPLE",
+    "connectionName": "corp-ldap",
+    "simpleConfigUsername": "uid={0},ou=people,dc=example,dc=com"
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | A required field is missing (`params.parameter` names it, `params.reason = required`); the body is missing (`params.parameter = body`); the connection does not resolve (`referenceNotResolved`) or is ambiguous (`ambiguousName`); the name is not path-safe (`invalidName`); a list in the body has a `null` element (`params.reason = nullElement`) |
+| 400 | unknownField | The body has a field the call does not know |
+| 401 | invalidToken / tokenExpired | The token is missing, unknown or not an API access token (`invalidToken`), or expired (`tokenExpired`) |
+| 404 | resourceNotFound | The project is not visible to the caller |
+| 409 | duplicateName | Another LDAP provider of the project holds the name (case-insensitive). Nothing is saved |
+
+## Update LDAP Provider {#update-ldap-provider}
+
+Replaces the whole provider. Send every field, as get answers it: a field you leave out is stored empty, or as the default get answers for it. A different `name` in the body renames the provider. The sync state is kept. The save is the screen's: the provider is deployed to the gateways again and its sync schedule follows the sync settings.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/ldap-providers/{providerName}
+```
+
+### Request Body
+
+The object of [LDAP Provider fields](#fields).
+
+### Response (200 OK)
+
+The [write envelope](/api-reference/apiops-common-contract#write-responses) as for create, with `result` the provider and `runtimeDeployment` the deploy.
+
+### Errors
+
+The same as [Create](#create-ldap-provider), plus `404 resourceNotFound` for an unknown `providerName`. A `syncCronExpression` that cannot be scheduled answers `400 scheduleFailed`.
+
+## Delete LDAP Provider {#delete-ldap-provider}
+
+Removes an LDAP provider. The delete is the screen's: the consumers it synced are released to manual management, its sync job is removed and it is undeployed from the gateways. `runtimeDeployment` reports the undeploy.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/ldap-providers/{providerName}
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| force | boolean | No | Delete the provider even when records still use it. They keep the reference to the deleted provider. Without it, such a delete answers `409` and nothing changes |
+
+### Response (200 OK)
+
+The [write envelope](/api-reference/apiops-common-contract#write-responses). With `force=true` on a provider that records still use, `result` names the same records. Otherwise `result` is absent.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "usages": [
+      { "type": "POLICY", "name": "ldap-login", "projectName": "MyProject" }
+    ],
+    "total": 1,
+    "otherProjects": 0,
+    "noAccess": 0
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| result.usages | array | The records that use the provider and that the caller may see, at most 5: `type`, `subType`, `name`, `projectName` |
+| result.total | integer | Number of records that use it |
+| result.otherProjects | integer | Of `total`, the records of other projects. They are not named |
+| result.noAccess | integer | Of `total`, the records the caller may not view. They are not named |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 404 | resourceNotFound | The project is not visible to the caller, or the name is unknown |
+| 409 | dependencyConflict | A policy, a proxy group, a global policy group or an application still uses the provider and `force` is not `true`. `params.reason = identitySourceInUse`, with `params.usages`, `params.total`, `params.otherProjects` and `params.noAccess`. See [Identity provider delete](/api-reference/apiops-common-contract#domain-reason-keys) |
+| 409 | lifecycleConflict | A gateway did not confirm the undeploy, so nothing was deleted (`params.reason = AssetLifecycle.deleteUndeployFailed`, `params.deploymentResult` lists every pod). `force` does not override it. Send the call again later |
+
+## Preview LDAP Provider Change {#preview-ldap-provider-change}
+
+Shows which fields [Update](#update-ldap-provider) would change, before you send it. Nothing is stored, deployed or sent, and no LDAP server is called.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/ldap-providers/{providerName}/change-preview
+```
+
+### Request Body
+
+The body of [Update](#update-ldap-provider). The connection is named, and the sync state is kept, as the update does.
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "ldapSyncProfile/syncCronExpression",
+      "label": "Sync cron expression",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "before": "0 0 2 * * ?",
+      "after": "0 0 3 * * ?",
+      "masked": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the update would save the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the fields of the record |
+| changes[].section | string | Group of the change. Absent when the record has no groups |
+| changes[].path | string | Where the change is, as slash-separated field names. A list element is given by its key |
+| changes[].label | string | Readable field name |
+| changes[].kind | string | `ADDED`, `REMOVED` or `CHANGED` |
+| changes[].valueType | string | How to read `before` and `after`: `TEXT`, `NUMBER`, `BOOLEAN`, `DATETIME`, `ENUM` or `CUSTOM` (JSON) |
+| changes[].before | string | The stored value. Absent when there is none, or when it names a record the caller may not see |
+| changes[].after | string | The value the update stores. Absent as for `before` |
+| changes[].masked | boolean | `true` for a secret. It changed, and no value is returned |
+
+The connection is shown by name. The password attribute name (`ldapUserObjectClass.passwordAttribute`) is an attribute name, not a secret, so its value is shown.
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | A body the update refuses (a missing field, a connection the provider may not use), with its `params.parameter` and `params.reason` |
+| 404 | resourceNotFound | The project is not visible to the caller, or the name is unknown |
+| 409 | duplicateName | The new name is in use |
+
+:::note A 200 preview is not a promise
+
+The save of the update checks the sync settings only by writing a log warning, and the schedule step does not run in the preview. An invalid `syncCronExpression` passes here, and the update then answers `400 scheduleFailed`.
+
+:::
+
+## cURL Example
+
+```bash
+curl -X POST \
+  "https://demo.apinizer.com/apiops/projects/MyProject/ldap-providers" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "corp-directory",
+    "ldapAuthenticationType": "SIMPLE",
+    "connectionName": "corp-ldap",
+    "simpleConfigUsername": "uid={0},ou=people,dc=example,dc=com"
+  }'
+```
+
+## Related Documentation
+
+- [Identity Provider Checks](/api-reference/admin/identity-provider-checks) - Test, preview, explain and search on a stored provider
+- [LDAP Connection](/api-reference/connections/connections/connection-ldap) - The connection a provider uses
+- [LDAP Connection Checks](/api-reference/admin/ldap-connection-checks) - Health and tests of the connection
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys

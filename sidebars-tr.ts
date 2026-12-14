@@ -24,7 +24,9 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/llm-saglayicilari",
-        "ai-gateway/yonlendirme-failover"
+        "ai-gateway/yonlendirme-failover",
+        "ai-gateway/sanal-anahtarlar",
+        "ai-gateway/model-erisimi"
       ]
     },
     {
@@ -103,6 +105,7 @@ const sidebars: SidebarsConfig = {
       "collapsible": true,
       "items": [
         "ai-gateway/raporlar",
+        "ai-gateway/deneme-alani",
         "ai-gateway/ai-varlik-envanteri",
         "ai-gateway/izleme-ve-tekrar-oynatma",
         "ai-gateway/acik-telemetri",
@@ -217,6 +220,7 @@ const sidebars: SidebarsConfig = {
   "surumler": [
     "release-notes/genel-bakis",
     "release-notes/degisiklik-gunlugu",
+    "release-notes/surum-notlari-2027",
     "release-notes/surum-notlari-2026",
     "release-notes/surum-notlari-2025",
     "release-notes/surum-notlari-2024",
@@ -465,6 +469,7 @@ const sidebars: SidebarsConfig = {
           "collapsible": true,
           "items": [
             "develop/politikalar/plain-text",
+            "develop/politikalar/key-kimlik-dogrulama",
             "develop/politikalar/digest-kimlik-dogrulama",
             "develop/politikalar/basic-kimlik-dogrulama",
             "develop/politikalar/jwt",
@@ -637,10 +642,10 @@ const sidebars: SidebarsConfig = {
         "admin/hesap-ayarlari",
         "admin/user-access-management/kullanicilar",
         "admin/user-access-management/takimlar",
-        "admin/user-access-management/profilim",
         "admin/user-access-management/rol-yetki-detaylari",
         "admin/user-access-management/yetkilendirme-matrisi",
-        "admin/user-access-management/rol"
+        "admin/user-access-management/rol",
+        "admin/user-access-management/sistem-rolleri"
       ]
     },
     {
@@ -733,6 +738,8 @@ const sidebars: SidebarsConfig = {
       "items": [
         "admin/system-settings/genel-bakis",
         "admin/system-settings/sistem-ayarlari-ve-limitler",
+        "admin/system-settings/mcp-sunucusu",
+        "admin/system-settings/yapay-zeka-asistani",
         "admin/system-settings/global-yapilandirma",
         "admin/system-settings/siem-log-yonlendirme",
         {
@@ -774,6 +781,15 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Yönetişim",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "admin/governance/api-yonetisimi"
+      ]
+    },
+    {
+      "type": "category",
       "label": "API Promotion",
       "collapsed": false,
       "collapsible": true,
@@ -805,6 +821,7 @@ const sidebars: SidebarsConfig = {
         "integrations/baglanti-yonetimi/database",
         "integrations/baglanti-yonetimi/email",
         "integrations/baglanti-yonetimi/elasticsearch",
+        "integrations/baglanti-yonetimi/external-vault",
         "integrations/baglanti-yonetimi/ldap-active-directory",
         "integrations/baglanti-yonetimi/kafka",
         "integrations/baglanti-yonetimi/rabbitMQ",
@@ -854,7 +871,6 @@ const sidebars: SidebarsConfig = {
         "analytic/analytics",
         "analytic/dashboard",
         "analytic/api-trafigi",
-        "analytic/query-editor/sorgular-queries",
         "analytic/query-editor/filtreler-filters",
         "analytic/tracing"
       ]
@@ -900,6 +916,7 @@ const sidebars: SidebarsConfig = {
       "items": [
         "monitor/izleme-genel-bakis",
         "monitor/api-saglik-kontrolu",
+        "monitor/saglik-kontrolleri",
         "monitor/anomali-tespit-edici",
         "monitor/alarm",
         "integrations/baglanti-yonetimi/elasticsearch-monitor"
@@ -1262,6 +1279,7 @@ const sidebars: SidebarsConfig = {
           "collapsed": true,
           "collapsible": true,
           "items": [
+            "tutorials/ai-proxy-senaryolari/llm-gateway-virtual-key-ve-token-limiti",
             "tutorials/ai-proxy-senaryolari/rag-embedding-provider-ve-vector-db",
             "tutorials/ai-proxy-senaryolari/knowledge-base-olusturma-ve-indexleme",
             "tutorials/ai-proxy-senaryolari/ai-rag-injection-politikasi",

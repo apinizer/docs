@@ -1,0 +1,859 @@
+---
+title: "Anomaly Detectors"
+description: "Lists, reads, creates, replaces and deletes the anomaly detectors of a project (Monitoring > Anomaly Detectors), previews a replace, enables or disables a detector, sets its maintenance window, and reads the overview, the runs, the condition series and the state by API Proxy."
+---
+
+## Overview
+
+An anomaly detector measures a slice of the traffic log on a schedule (its filter) and tests its conditions against a threshold, a rate or a moving baseline (EMA). These calls manage the detectors of **Monitoring > Anomaly Detectors** and read what they found.
+
+| Call | Path |
+|------|------|
+| [List Anomaly Detectors](#list-anomaly-detectors) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detectors` |
+| [Get Anomaly Detector](#get-anomaly-detector) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}` |
+| [Get Overview](#get-overview) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detector-overview` |
+| [List Results](#list-results) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/results` |
+| [Get Condition Series](#get-condition-series) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/condition-series` |
+| [List API Proxy States](#list-api-proxy-states) | `GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/api-proxy-states` |
+| [Create Anomaly Detector](#create-anomaly-detector) | `POST /apiops/projects/{projectName}/monitoring/anomaly-detectors` |
+| [Update Anomaly Detector](#update-anomaly-detector) | `PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}` |
+| [Preview Change](#preview-change) | `POST /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/change-preview` |
+| [Delete Anomaly Detector](#delete-anomaly-detector) | `DELETE /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}` |
+| [Update Status](#update-status) | `PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/status` |
+| [Set Maintenance Window](#set-maintenance-window) | `PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/maintenance-window` |
+| [Delete Results](#delete-results) | `DELETE /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/results` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The rules are those of the Anomaly Detectors screen:
+
+- **Reads**: a system role with the **Anomaly Detector** page, the system project manager role, or **MONITORING** view or manage in the project.
+- **Create, Update, Preview Change, Delete, Update Status and Set Maintenance Window**: a system role with the **Anomaly Detector** page and manage, the system project manager role, or **MONITORING** manage in the project. Under `admin`, a system role with the page and manage.
+- **Delete Results**: the System Administrator role, the system project manager role, or **MONITORING** manage in the project. Under `admin`, the System Administrator role. The page alone is not enough.
+
+A caller without the permission gets `404 resourceNotFound`. See [Permissions](/api-reference/monitoring#permissions).
+
+## Scope
+
+A detector is addressed by its exact name in the project of the path. With `admin` as `projectName`, the detectors of the Administration menu are addressed. A detector of another project answers `404`, as an unknown name does. The list and the overview read the detectors of that project only.
+
+No internal identifier is answered. The environment, the API Proxies and the projects are given by name. A reference that no longer resolves to a name is left out and listed in `unresolvedReferences`.
+
+## Anomaly Detector Object {#detector-object}
+
+The list, the detail and every write answer use one object. A list row carries `name`, `description`, `environmentName`, `enabled`, `ifNoData`, `maintenanceWindow`, `filter.name`, `conditionCount` and `runInfo`; the detail carries every field. A body read from a `GET` answer can be sent back to a write call.
+
+| Field | Type | Write | Description |
+|-------|------|-------|-------------|
+| name | string | Required | Detector name, unique in its project. A name the project already holds (ignoring case and surrounding spaces) answers `409 duplicateName`. A name that a URL path cannot carry is refused (see [Names that are part of a path](/api-reference/apiops-common-contract#path-safe-names)) |
+| description | string | Optional | Description |
+| environmentName | string | Optional | The environment whose traffic log the detector reads. An environment the project may use. When the environment was deleted, the field is absent and `unresolvedReferences` lists it |
+| enabled | boolean | Create only | `false` when the detector is paused. Absent on a create: `true`. A replace keeps the stored value |
+| ifNoData | string | Optional | What a run without data does: `KEEP_LAST_STATE`, `NOTIFY_NO_DATA`, `TREAT_AS_VIOLATION` or `TREAT_AS_NORMAL` |
+| evaluateForEachApiProxy | boolean | Optional | `true`: every condition is evaluated for each API Proxy of the filter on its own |
+| executeForEachAnomalyEvent | boolean | Optional | `true`: the notification actions run on every run that detects an anomaly, not only on a change |
+| maintenanceWindow | object | Optional | Daily maintenance window: no notification inside it. `start` and `end` as `HH:mm`, and `zoneId` |
+| cronExpression | string | Required | Quartz cron expression of the runs, as scheduled. Absent on a read when the detector has no scheduled job |
+| filter | object | Required when the stored detector has one | The traffic the detector measures. See below |
+| conditionCount | integer | Read-only | Number of conditions (list rows) |
+| conditionList | array | Optional | The conditions, in their order. See below |
+| actionList | array | Read-only | The notification actions: `type` and `name` of each. Nothing of their addresses, headers, bodies, templates or credentials |
+| legacyFilterPending | boolean | Read-only | `true` when the detector still holds a filter of an older version that is folded into `filter` on its next save on the screen. That older filter is not shown |
+| unresolvedReferences | array | Read-only | Fields whose reference no longer resolves to a name, for example `environmentName` |
+| runInfo | object | Read-only | The run summary. See below |
+| scheduleMissing | boolean | Read-only | Only on the answer of a create or an update. `true` when the detector was stored but the scheduler did not take the written schedule (no job was set up, or the job still runs another cron): it does not run on that schedule. `cronExpression` and `runInfo.nextRunAt` then do not describe the written schedule. Absent otherwise |
+
+The read-only fields `runInfo`, `conditionCount`, `criteriaWithheld`, `matchingCriteriaWithheld`, `unresolvedReferences`, `legacyFilterPending` and `scheduleMissing` are accepted in a body and ignored, so that a `GET` answer can be sent back.
+
+**filter**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Filter name |
+| fromDate | string | The range of each run, as Elasticsearch date math. For example `now-5m` |
+| toDate | string | End of the range. For example `now` |
+| projectNames | array | The projects that an Administration detector narrows the traffic to, by name. Under `admin` only: in a project it answers `400 projectNarrowingAdminOnly`. At most 100 names. Absent, and listed in `unresolvedReferences` as `filter.projectNames`, when one of them no longer exists |
+| criteria | array | The conditions of the filter, in the form of a traffic log search, with API Proxies by name. For the form of a condition, see [Traffic filter](/api-reference/monitoring/alerts#traffic-filter). Absent when `criteriaWithheld` is set |
+| criteriaWithheld | string | Why `criteria` is absent: `identityValue` (a condition holds a caller identity value), `notExpressible` (a condition this API cannot write) or `apiProxyUnresolved` (an API Proxy of a condition no longer has a name) |
+
+**conditionList** items
+
+| Field | Type | Description |
+|-------|------|-------------|
+| conditionIndex | integer | Position of the condition (`0` first). A result row names a condition by it. On an update it names the stored condition this one is: its run history and its baseline stay with it, also when the conditions are reordered or one is removed. Absent: the stored condition at the same position, unless another condition names that one. A stored condition that no condition names loses the link to its history; [Preview Change](#preview-change) lists it |
+| metricType | string | `AVERAGE`, `MIN_VALUE`, `MAX_VALUE`, `SUM`, `COUNT_DOCUMENTS`, `QUERY_FILTER_RATE_PERCENT`, `PERCENTILE_95` or `PERCENTILE_99` |
+| fieldType | string | The measured field: `TIME_REQUEST_PIPELINE_TOTAL`, `TIME_ROUTING_TOTAL`, `TIME_RESPONSE_PIPELINE_TOTAL`, `TIME_API_PROXY_TOTAL`, `SIZE_REQUEST_TOTAL`, `SIZE_RESPONSE_TOTAL`, `AI_TOKEN_USAGE_PER_VKEY`, `AI_COST_PER_VKEY_DAILY`, `AI_JAILBREAK_FREQ` or `AI_PROVIDER_LATENCY` |
+| operator | string | `ABOVE`, `ABOVE_OR_EQUAL`, `BELOW`, `BELOW_OR_EQUAL`, `BETWEEN`, `NOT_BETWEEN`, `RATE_OF_INCREASE` or `RATE_OF_DECREASE` |
+| operatorRate | string | For a rate condition: `ABOVE`, `ABOVE_OR_EQUAL`, `BELOW`, `BELOW_OR_EQUAL`, `BETWEEN` or `NOT_BETWEEN` |
+| operatorEma | string | For an EMA condition: `ABOVE`, `ABOVE_OR_EQUAL`, `BELOW`, `BELOW_OR_EQUAL` or `OUTSIDE` |
+| thresholdValueFirst, thresholdValueSecond | integer | Threshold values. The second is used by `BETWEEN` and `NOT_BETWEEN` |
+| ratesOperator | string | `MIN`, `MAX`, `AVERAGE` or `SUM` |
+| repetitionCount | integer | Consecutive evaluations that must meet the condition |
+| emaDataPoints | integer | Data points of the moving baseline |
+| emaSensitivity | number | Sensitivity of the moving baseline |
+| previousCount | integer | Required for a rate condition (`operator` `RATE_OF_INCREASE` or `RATE_OF_DECREASE`); without it the call answers `400 required` |
+| matchingCriteria | array | The matching calls of a rate condition (the numerator), in the form of a traffic log search. Absent when `matchingCriteriaWithheld` is set |
+| matchingCriteriaWithheld | string | Why `matchingCriteria` is absent. The reasons of `filter.criteriaWithheld` |
+
+**runInfo**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| lastResult | string | Result of the newest run: `MET` (anomaly detected), `NOT_MET` (stable), `ERROR`, `NO_DATA` or `SUPPRESSED`. Absent without runs |
+| lastWarmingUp | boolean | Whether the last run was still collecting data points |
+| lastRunAt | string | When the detector last ran |
+| lastResultSince | string | Start of the unbroken run of `lastResult` |
+| sinceLowerBound | boolean | `true` when `lastResultSince` is only a lower bound (all runs read had the same result) |
+| nextRunAt | string | Next scheduled run of an enabled detector |
+| recentRuns | array | The last 12 runs, oldest first. Each has `at`, `result` and `warmingUp` |
+| executions24h, violations24h, errors24h | integer | Runs, anomalies and errors of the last 24 hours |
+| health | string | Health of the last 24 hours: `PAUSED`, `STALE` (no run), `NOISY` (an anomaly or an error) or `HEALTHY` |
+
+## List Anomaly Detectors {#list-anomaly-detectors}
+
+Lists the detectors of a project and how each one is doing.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detectors
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| name | string | No | Only the detectors whose name contains this text. The match ignores case |
+| enabled | boolean | No | `true`: only enabled detectors. `false`: only disabled ones |
+| environmentName | string | No | Only the detectors of the environment of this name (exact) |
+| lastResult | string | No | Only the detectors whose last result is one of these: `MET`, `NOT_MET`, `ERROR`, `NO_DATA`, `SUPPRESSED`. Repeat for several values |
+| problemsOnly | boolean | No | `true`: only the detectors whose last result needs attention (an anomaly detected, an evaluation error, or a no-data run that notifies) |
+| health | string | No | Only the detectors of these 24-hour health values: `PAUSED`, `STALE`, `NOISY`, `HEALTHY`. Repeat for several values |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The order is the screen's: detectors with problems first, then by name. There is no `sort` parameter. A value of `lastResult` or `health` that is not in the list answers `400 malformedRequest` with `params.parameter`, `params.value` and `params.supported`.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "checkout-error-rate",
+      "description": "Error rate of the checkout API",
+      "environmentName": "production",
+      "enabled": true,
+      "ifNoData": "KEEP_LAST_STATE",
+      "maintenanceWindow": {
+        "start": "01:00",
+        "end": "03:00",
+        "zoneId": "Europe/Istanbul"
+      },
+      "filter": {
+        "name": "checkout-errors"
+      },
+      "conditionCount": 1,
+      "runInfo": {
+        "lastResult": "NOT_MET",
+        "lastWarmingUp": false,
+        "lastRunAt": "2027-01-12T09:55:00Z",
+        "lastResultSince": "2027-01-12T06:10:00Z",
+        "sinceLowerBound": false,
+        "nextRunAt": "2027-01-12T10:00:00Z",
+        "recentRuns": [
+          { "at": "2027-01-12T09:50:00Z", "result": "NOT_MET", "warmingUp": false },
+          { "at": "2027-01-12T09:55:00Z", "result": "NOT_MET", "warmingUp": false }
+        ],
+        "executions24h": 288,
+        "violations24h": 3,
+        "errors24h": 0,
+        "health": "NOISY"
+      }
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | A bad `lastResult` or `health` value, `size` above `200`, negative `page` |
+| 404 | resourceNotFound | Unknown project, no permission, or an unknown `environmentName` (`params.environment` carries the name) |
+| 503 | temporarilyUnavailable | The store could not be read (`reason = anomalyDetectorStoreUnavailable`) |
+
+## Get Anomaly Detector {#get-anomaly-detector}
+
+Reads one detector in full: its edit page and detail header.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. Use `admin` for the Administration menu |
+| detectorName | string | Yes | Exact name of the detector |
+
+### Response (200 OK)
+
+The body is the [Anomaly Detector Object](#detector-object) with every field. It has no `status` member. A condition tree that holds a caller identity value, a condition that this API cannot write, or an API Proxy without a name is withheld, and the reason is given in `criteriaWithheld` or `matchingCriteriaWithheld`.
+
+```json
+{
+  "name": "checkout-error-rate",
+  "description": "Error rate of the checkout API",
+  "environmentName": "production",
+  "enabled": true,
+  "ifNoData": "KEEP_LAST_STATE",
+  "evaluateForEachApiProxy": false,
+  "executeForEachAnomalyEvent": false,
+  "cronExpression": "0 */5 * ? * *",
+  "filter": {
+    "name": "checkout-errors",
+    "fromDate": "now-5m",
+    "toDate": "now",
+    "criteria": [
+      {
+        "criteriaType": "API_PROXY_NAME",
+        "apiProxyNames": ["CheckoutAPI"]
+      }
+    ]
+  },
+  "conditionList": [
+    {
+      "conditionIndex": 0,
+      "metricType": "AVERAGE",
+      "fieldType": "TIME_API_PROXY_TOTAL",
+      "operator": "ABOVE",
+      "thresholdValueFirst": 800,
+      "repetitionCount": 2
+    }
+  ],
+  "actionList": [
+    { "type": "MAIL_SEND", "name": "ops-mail" }
+  ],
+  "runInfo": {
+    "lastResult": "NOT_MET",
+    "lastRunAt": "2027-01-12T09:55:00Z",
+    "health": "HEALTHY"
+  }
+}
+```
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Two detectors of the scope have this name (`reason = ambiguousName`, `params.parameter = detectorName`) |
+| 404 | resourceNotFound | Unknown project, no permission, or no detector of this name (`params.anomalyDetector`). A detector of another project answers the same way |
+| 503 | temporarilyUnavailable | The store or the scheduler could not be read |
+
+## Get Overview {#get-overview}
+
+Reads the state of all detectors of a project at a glance: the Overview tab. Only the detectors of the project are counted.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detector-overview
+```
+
+The call has no query parameters and no body.
+
+### Response (200 OK)
+
+```json
+{
+  "windowStart": "2027-01-11T10:00:00Z",
+  "totalDetectors": 5,
+  "activeDetectors": 4,
+  "anomalies24h": 7,
+  "errors24h": 0,
+  "executions24h": 1152,
+  "healthy": 3,
+  "noisy": 1,
+  "stale": 0,
+  "hourlyExecutions": [48, 48, 48],
+  "hourlyAnomalies": [0, 2, 5],
+  "recentAnomalies": [
+    {
+      "detectorName": "checkout-error-rate",
+      "filterName": "checkout-errors",
+      "executionTime": "2027-01-12T09:50:00Z",
+      "conditionResultType": "MET",
+      "conditionResults": [
+        {
+          "conditionIndex": 0,
+          "conditionResultType": "MET",
+          "metricResultValue": 912.4
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| windowStart | string | Start of the 24-hour window (UTC) |
+| totalDetectors, activeDetectors | integer | Detectors, and enabled detectors |
+| anomalies24h, errors24h, executions24h | integer | Runs that detected an anomaly, runs with an error, and all runs of the window |
+| healthy | integer | Enabled detectors that ran without an anomaly or an error |
+| noisy | integer | Enabled detectors with an anomaly or an error |
+| stale | integer | Enabled detectors without a run |
+| hourlyExecutions | array | Runs per hour, oldest hour first. `hourlyExecutions[i]` starts at `windowStart` plus `i` hours |
+| hourlyAnomalies | array | Runs that detected an anomaly per hour, aligned with `hourlyExecutions` |
+| recentAnomalies | array | The newest runs that detected an anomaly, at most 6, newest first |
+| recentAnomalies[].detectorName | string | Detector name |
+| recentAnomalies[].filterName | string | Name of the filter of the detector |
+| recentAnomalies[].executionTime | string | When the run executed |
+| recentAnomalies[].conditionResultType | string | Result of the run |
+| recentAnomalies[].conditionResults | array | The values of each condition: `conditionIndex` (absent when the condition was removed since), `conditionResultType`, `metricResultValue`, `emaUpperBandValue`, `emaLowerBandValue`, `rateBaselineValue` |
+
+### Errors
+
+`404 resourceNotFound` (unknown project, no permission) and `503 temporarilyUnavailable`.
+
+## List Results {#list-results}
+
+Lists what a detector found, run by run: the History tab.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/results
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| from | string | No | Start of the range. See [Time range](/api-reference/monitoring#time-range). Default: 24 hours before `to` |
+| to | string | No | End of the range. Default: now |
+| result | string | No | Only the runs of these results: `MET`, `NOT_MET`, `ERROR`, `NO_DATA`, `SUPPRESSED`. Repeat for several values |
+| changesOnly | boolean | No | `true`: only the runs whose result changed (the State changes view) |
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+| sort | string | No | `executionTime,desc` (default) or `executionTime,asc` |
+
+With `result` or `changesOnly`, the view is derived from the newest runs of the range, and `scanLimited` says so. See [Scan limit](/api-reference/monitoring#scan-limit).
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "executionTime": "2027-01-12T09:50:00Z",
+      "executionTotalTimeInMillis": 184,
+      "conditionResultType": "MET",
+      "warmingUp": false,
+      "event": "VIOLATION",
+      "conditionResults": [
+        {
+          "conditionIndex": 0,
+          "conditionResultType": "MET",
+          "metricResultValue": 912.4,
+          "emaValue": 410.2,
+          "emaUpperBandValue": 780.0,
+          "emaLowerBandValue": 40.4
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["executionTime,desc"],
+  "scanLimited": false
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| executionTime | string | When the run executed |
+| executionTotalTimeInMillis | integer | Duration of the run in milliseconds |
+| conditionResultType | string | `MET` (anomaly detected), `NOT_MET` (stable), `ERROR`, `NO_DATA` or `SUPPRESSED` |
+| warmingUp | boolean | `true` when a `NO_DATA` run was still collecting the data points an EMA condition needs |
+| event | string | The event derived for the row, as the History tab shows it (`VIOLATION`, `RECOVERY`, `ERROR`, `NO_DATA` and others). Absent when the result did not change |
+| errorReason | string | Why the run ended with an error: `searchRejected`, `invalidResponse`, `connectionUnavailable`, `environmentMissing`, `detectorDisabled`, `noConditions`, `filterNoTimeRange`, `conditionInvalid`, `runAborted` or `evaluationFailed`. Absent otherwise. The stored text is not answered, because it can quote the search and name the index |
+| errorMessage | string | A fixed sentence for `errorReason` |
+| conditionResults | array | The result of every condition, for one API Proxy or for the whole scope |
+| conditionResults[].conditionIndex | integer | Position of the condition. Absent when the condition was removed since |
+| conditionResults[].apiProxyName | string | API Proxy of a per-proxy result, by name. Absent for the whole scope |
+| conditionResults[].apiProxyUnresolved | boolean | `true` when the API Proxy no longer has a name (deleted, or of another project) |
+| conditionResults[].conditionResultType | string | Result of the condition |
+| conditionResults[].metricResultValue, rateBaselineValue, emaValue, emaUpperBandValue, emaLowerBandValue | number | The measured value, the rate baseline, and the moving baseline with its band |
+| conditionResults[].warmupCollected, warmupRequired | integer | Data points collected and required by an EMA condition |
+| conditionResults[].errorReason, errorMessage | string | Why this condition ended with an error, from the same set as the run |
+| apiProxyEvents | array | For a detector evaluated for each API Proxy: one event per API Proxy that has one. Each has `apiProxyName`, `apiProxyUnresolved` and `event` |
+| scanLimited, scanLimit | | See [Scan limit](/api-reference/monitoring#scan-limit) |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | Bad range (`invalidRange`, `rangeTooWide`), an unknown `result` value, `size` above `200`, `ambiguousName` |
+| 400 | unsupportedSortField | `sort` names another field |
+| 404 | resourceNotFound | Unknown project, no permission, or unknown detector |
+| 503 | temporarilyUnavailable | The store could not be read |
+
+## Get Condition Series {#get-condition-series}
+
+Reads the values of one condition over a range, to chart it: the chart of the History tab. One point per run, oldest first. The instants are UTC. Points are never thinned.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/condition-series
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| conditionIndex | integer | Yes | Position of the condition (`0` first), as [Get Anomaly Detector](#get-anomaly-detector) answers it |
+| apiProxyName | string | No | The series of that API Proxy of a detector evaluated for each API Proxy. Omitted: the whole-scope series |
+| from | string | No | Start of the range. See [Time range](/api-reference/monitoring#time-range). Default: 24 hours before `to` |
+| to | string | No | End of the range. Default: now |
+
+### Response (200 OK)
+
+```json
+{
+  "detectorName": "checkout-error-rate",
+  "conditionIndex": 0,
+  "from": "2027-01-11T10:00:00Z",
+  "to": "2027-01-12T10:00:00Z",
+  "points": [
+    {
+      "at": "2027-01-12T09:45:00Z",
+      "metricValue": 402.1,
+      "emaValue": 405.0,
+      "emaLowerValue": 40.0,
+      "emaUpperValue": 770.0,
+      "anomaly": false
+    },
+    {
+      "at": "2027-01-12T09:50:00Z",
+      "metricValue": 912.4,
+      "emaValue": 410.2,
+      "emaLowerValue": 40.4,
+      "emaUpperValue": 780.0,
+      "anomaly": true
+    }
+  ],
+  "scanLimited": false
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| detectorName | string | Detector name |
+| conditionIndex | integer | Position of the condition |
+| apiProxyName | string | API Proxy of the series. Absent for the whole scope |
+| from, to | string | The range that was read |
+| points | array | One point per run, oldest first |
+| points[].at | string | When the condition was evaluated (UTC) |
+| points[].metricValue | number | The measured value |
+| points[].emaValue, emaLowerValue, emaUpperValue | number | The moving baseline and its band |
+| points[].anomaly | boolean | `true` when the condition detected an anomaly in this run |
+| scanLimited | boolean | `true` when the range held more runs than `scanLimit`: only the newest runs are in `points`. Ask for a shorter range |
+| scanLimit | integer | The most runs one series reads. Present only when `scanLimited` is `true` |
+
+### Errors
+
+| Status | errorKey | When |
+|--------|----------|------|
+| 400 | malformedRequest | `conditionIndex` is missing (`reason = required`) or names no condition (`reason = unknownCondition`; `params.conditionCount` says how many there are); a bad range; `ambiguousName` |
+| 404 | resourceNotFound | Unknown project, no permission, unknown detector, or an unknown `apiProxyName` |
+| 503 | temporarilyUnavailable | The store could not be read |
+
+## List API Proxy States {#list-api-proxy-states}
+
+Lists which API Proxies a detector that is evaluated for each API Proxy currently flags: the State by API Proxy view. For every API Proxy of the newest per-proxy run, it answers the result, the value and since when. The list is empty for a detector that never stored a per-proxy result.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/api-proxy-states
+```
+
+The call has no query parameters and no body.
+
+### Response (200 OK)
+
+```json
+{
+  "detectorName": "latency-per-proxy",
+  "items": [
+    {
+      "apiProxyName": "CheckoutAPI",
+      "resultType": "MET",
+      "metricValue": 912.4,
+      "since": "2027-01-12T09:45:00Z",
+      "lastEvent": "VIOLATION",
+      "lastEventTime": "2027-01-12T09:45:00Z"
+    },
+    {
+      "apiProxyName": "OrdersAPI",
+      "resultType": "NOT_MET",
+      "metricValue": 210.0,
+      "since": "2027-01-11T10:00:00Z"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| detectorName | string | Detector name |
+| items | array | One entry per API Proxy. Problems first (`MET`, `ERROR`, `NO_DATA`, `SUPPRESSED`), then by name |
+| items[].apiProxyName | string | API Proxy name. Absent when `apiProxyUnresolved` is `true` |
+| items[].apiProxyUnresolved | boolean | `true` when the API Proxy no longer has a name (deleted, or of another project) |
+| items[].resultType | string | `MET`, `NOT_MET`, `ERROR`, `NO_DATA` or `SUPPRESSED` |
+| items[].metricValue | number | The measured value |
+| items[].warmupCollected, warmupRequired | integer | Data points collected and required by an EMA condition |
+| items[].since | string | The oldest run of the unbroken run of `resultType` among the newest 500 runs. A lower bound |
+| items[].lastEvent, lastEventTime | | The last event of the API Proxy and its time |
+
+### Errors
+
+The same as [Get Anomaly Detector](#get-anomaly-detector).
+
+## Create Anomaly Detector {#create-anomaly-detector}
+
+Adds a detector to the project (**New** on Monitoring > Anomaly Detectors). The detector is created with no notification action; add them on the screen.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/monitoring/anomaly-detectors
+```
+
+### Request Body
+
+The body is an [Anomaly Detector Object](#detector-object). `name` and `cronExpression` are required.
+
+```json
+{
+  "name": "checkout-error-rate",
+  "description": "Error rate of the checkout API",
+  "environmentName": "production",
+  "ifNoData": "KEEP_LAST_STATE",
+  "cronExpression": "0 */5 * ? * *",
+  "filter": {
+    "name": "checkout-errors",
+    "fromDate": "now-5m",
+    "toDate": "now",
+    "criteria": [
+      {
+        "criteriaType": "API_PROXY_NAME",
+        "apiProxyNames": ["CheckoutAPI"]
+      }
+    ]
+  },
+  "conditionList": [
+    {
+      "metricType": "AVERAGE",
+      "fieldType": "TIME_API_PROXY_TOTAL",
+      "operator": "ABOVE",
+      "thresholdValueFirst": 800,
+      "repetitionCount": 2
+    }
+  ]
+}
+```
+
+### How the body is read {#write-body}
+
+- **Every reference is a name.** An unknown name, or the name of another project, answers `404 resourceNotFound`.
+- **The project is never read from the body.** A new detector is stored in the project of the path, and a stored one keeps its own. A recipient, a project id or any other unknown field answers `400 unknownField`; a null list element answers `400 nullElement`.
+- **`actionList` is read-only.** A create stores none. A non-empty `actionList` answers `400 readOnly`.
+- **Refused conditions.** A condition on message content, on a log field that holds a record id, or on a caller identity value answers `400 malformedRequest`.
+- **Rate conditions.** A condition whose `operator` is `RATE_OF_INCREASE` or `RATE_OF_DECREASE` and that has no `previousCount` answers `400 required`.
+- **`filter.projectNames`** narrows an Administration detector (`admin` as `projectName`) to projects. In a project it answers `400 projectNarrowingAdminOnly`.
+- **The screen's save rules apply, with their keys:** `environmentrequired`, `environmentnotfound`, `environmentelasticsearchdisabled`, `anomalyfilterrequired`, `anomalyfilterrangerequired`, `anomalyfilterrangenotsupported`, `anomalyratematchingrequired`, `anomalypercentilefieldnotsupported`.
+- **The scheduler is read before the write.** When it cannot be read, the answer is `503` and nothing is stored, so a retry is not a `409`.
+- Every run reads Elasticsearch, so a very frequent schedule loads it.
+
+### Response (201 Created)
+
+The `Location` header holds the address of the detector. The body is the detector as [Get Anomaly Detector](#get-anomaly-detector) answers it, without a wrapper. A stored detector whose answer cannot be read at that moment is answered `201` without a body, never as an error.
+
+If the scheduler did not take the written schedule, `scheduleMissing` is `true`.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Update Anomaly Detector {#update-anomaly-detector}
+
+Changes a detector: send it as [Get Anomaly Detector](#get-anomaly-detector) answers it, changed. The body replaces every field it carries; a field that is left out takes the value of a new detector.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}
+```
+
+### Request Body
+
+The body is an [Anomaly Detector Object](#detector-object). The rules of [Create](#write-body) apply, with these differences:
+
+- `cronExpression` is required. `filter` is required when the stored detector has one (`400 required`).
+- **Kept from the stored detector:** its project, its `enabled` flag, its notification actions, a condition tree that the read withholds (`criteriaWithheld` or `matchingCriteriaWithheld`) when the body leaves its criteria out, and an environment that the read answers as unresolved when `environmentName` is left out.
+- `enabled` is read-only here. A body whose `enabled` differs from the stored one answers `400 readOnly`: use [Update Status](#update-status).
+- A condition keeps the run history and the baseline of the stored condition its `conditionIndex` names (absent: the same position). See [Preview Change](#preview-change).
+- A different `name` renames the detector. A name the project holds answers `409 duplicateName`.
+
+### Response (200 OK)
+
+The detector as [Get Anomaly Detector](#get-anomaly-detector) answers it, without a wrapper. A stored change whose answer cannot be read at that moment is answered `200` without a body, never as an error. `scheduleMissing` is `true` when the scheduler did not take the written schedule.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Preview Change {#preview-change}
+
+Shows what [Update Anomaly Detector](#update-anomaly-detector) would change. Nothing is stored, no schedule is set up and Elasticsearch is not searched. The body is built by the update's own step, so the preview refuses what the update refuses, with the same keys.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/change-preview
+```
+
+### Request Body
+
+The same body as [Update Anomaly Detector](#update-anomaly-detector).
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "conditionList/1/thresholdValueFirst",
+      "label": "thresholdValueFirst",
+      "kind": "CHANGED",
+      "valueType": "NUMBER",
+      "before": "800",
+      "after": "1000",
+      "masked": false
+    }
+  ],
+  "conditionHistory": [
+    { "conditionIndex": 0, "storedConditionIndex": 0, "effect": "KEPT" }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | Whether the update changes the stored detector: a field, or the link of a condition to its history. `false`: the update saves the same detector again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The field changes, as [Get Anomaly Detector](#get-anomaly-detector) answers the detector. Conditions are addressed by position in `path`, and `conditionList/1` is the first condition |
+| changes[].section, path, label, kind, valueType, before, after, masked | | The fields of a change, as described in [Alerts: Preview Change](/api-reference/monitoring/alerts#preview-change) |
+| conditionHistory | array | Where the run history and the baseline of each condition go: one entry per written condition, and one per stored condition that no written condition stands for |
+| conditionHistory[].conditionIndex | integer | Position of the written condition (`0` first). Absent for `ORPHANED` |
+| conditionHistory[].storedConditionIndex | integer | Position of the stored condition whose history it takes. Absent for `NEW` |
+| conditionHistory[].effect | string | `KEPT`: the history of the same position stays. `MOVED`: the history of `storedConditionIndex` goes with it. `NEW`: it starts without history and with a new baseline. `ORPHANED`: the stored runs of `storedConditionIndex` stay stored but are no longer shown for any condition |
+
+### Errors
+
+The same as [Update Anomaly Detector](#update-anomaly-detector).
+
+## Delete Anomaly Detector {#delete-anomaly-detector}
+
+Deletes a detector by name, as Delete on **Monitoring > Anomaly Detectors** does: the detector and its stored runs are removed, and its scheduler job is removed from the group of its project. (A detector that is stored without a project keeps its job, as on the screen.)
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}
+```
+
+The call has no body.
+
+### Response (204 No Content)
+
+The detector is deleted. The body is empty.
+
+### Errors
+
+`404 resourceNotFound` (unknown project, no permission, or unknown detector), `400 ambiguousName`, and `503 temporarilyUnavailable`.
+
+:::warning
+
+The detector and its runs cannot be restored.
+
+:::
+
+## Update Status {#update-status}
+
+Pauses (`enabled` `false`) or resumes (`enabled` `true`) a detector, as the status switch of the list does. The value is set, not toggled: sending the stored status again writes nothing.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/status
+```
+
+### Request Body
+
+```json
+{
+  "enabled": true
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| enabled | boolean | Yes | `true`: enabled. `false`: disabled. A missing body or field answers `400 malformedRequest` with `params.reason = required` |
+
+- Enabling asks the environment rule of a save (`400 environmentrequired`, `environmentnotfound`, `environmentelasticsearchdisabled`). Disabling is never refused.
+- The schedule is kept. Enabling re-schedules the job that the scheduler holds, with its own cron. A disabled detector of a project that the scheduler holds no job for is not enabled: the call answers `409 lifecycleConflict` with `params.reason = noSchedule`. A detector that is stored without a project is enabled without this check. Give it a `cronExpression` with [Update Anomaly Detector](#update-anomaly-detector), then enable it. No default schedule is made up.
+- Disabling never sets up a job.
+
+### Response (200 OK)
+
+The detector as [Get Anomaly Detector](#get-anomaly-detector) answers it, without a wrapper.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Set Maintenance Window {#set-maintenance-window}
+
+Sets or clears the daily maintenance window of a detector, as the maintenance dialog of its detail page does. Inside the window the runs go on and a result that would notify is stored as `SUPPRESSED`.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/maintenance-window
+```
+
+### Request Body
+
+```json
+{
+  "start": "01:00",
+  "end": "03:00",
+  "zoneId": "Europe/Istanbul"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| start | string | No | Start of the window as `HH:mm` |
+| end | string | No | End of the window as `HH:mm`. An end before the start crosses midnight |
+| zoneId | string | No | Time zone of the bounds. Absent: the server time zone |
+
+An empty body, or one with neither `start` nor `end`, clears the window. The values are stored as sent (trimmed), as on the screen. The schedule is kept: a detector that the scheduler holds no job for gets none.
+
+### Response (200 OK)
+
+The detector as [Get Anomaly Detector](#get-anomaly-detector) answers it, without a wrapper.
+
+### Errors
+
+See [Write errors](#write-errors).
+
+## Delete Results {#delete-results}
+
+Clears the History of a detector, as Delete results on its detail page does: every stored run of this detector is removed. The detector, its schedule and the runs of other detectors stay. Every condition starts its baseline again.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/monitoring/anomaly-detectors/{detectorName}/results
+```
+
+The call has no body.
+
+### Response (204 No Content)
+
+The runs are deleted. The body is empty.
+
+### Errors
+
+`404 resourceNotFound` (unknown project, no permission for the result delete, or unknown detector), `400 ambiguousName`, and `503 temporarilyUnavailable`. The permission is stricter than for the other writes: see [Authentication](#authentication).
+
+## Write errors {#write-errors}
+
+Errors follow the [Common Contract](/api-reference/apiops-common-contract#error-response).
+
+### 400 Bad Request
+
+`errorKey` is `malformedRequest` and `params.parameter` names the field, with a `params.reason`:
+
+| reason | When |
+|--------|------|
+| bodyRequired | The body is missing (create, update and preview) |
+| required | `name`, `cronExpression`, `filter` (on an update of a detector that has one), `enabled` on a status call, or `previousCount` of a rate condition is missing |
+| invalidName | The name holds a character that a URL path cannot carry. `params.character` carries it |
+| invalidCronExpression | `cronExpression` is not a valid cron expression. `params.value` carries it |
+| readOnly | `actionList` differs from the stored one, or an update sends an `enabled` that differs from the stored one |
+| projectNarrowingAdminOnly | `filter.projectNames` was sent on a project path |
+| tooManyValues | `filter.projectNames` or `conditionList` holds too many elements |
+| unknownCondition | A `conditionList[].conditionIndex` names a stored condition that does not exist |
+| duplicateConditionIndex | Two conditions of the body name the same `conditionIndex` |
+| identityValueNotSupported | A condition holds a caller identity value |
+| ambiguousName | Two records of one name |
+
+Other `400` answers carry the key of a rule of the screen (the save rules listed under [Create](#write-body)). An unknown field answers `400 unknownField`.
+
+### 404 Not Found
+
+`resourceNotFound` for an unknown project or detector, for a caller without the permission (see [Access is refused with 404](/api-reference/monitoring#permission-denials)), and for a reference name that does not resolve.
+
+### 409 Conflict
+
+| errorKey | When |
+|----------|------|
+| duplicateName | The project already holds a detector of this name, ignoring case and surrounding spaces |
+| lifecycleConflict | `params.reason = noSchedule`: the detector cannot be enabled because the scheduler holds no job for it |
+
+### 503 Service Unavailable
+
+`temporarilyUnavailable` with `params.reason = anomalyDetectorStoreUnavailable`: the store or the scheduler could not be read.
+
+## cURL Example
+
+```bash
+curl -X PUT \
+  "https://demo.apinizer.com/apiops/projects/Payments/monitoring/anomaly-detectors/checkout-error-rate/status" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+```
+
+## Related Documentation
+
+- [Monitoring API](/api-reference/monitoring) - Rules shared by the monitoring endpoints
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope and error keys
+- [Alerts](/api-reference/monitoring/alerts) - Alerts and the traffic filter conditions

@@ -1,0 +1,393 @@
+---
+title: "Organization Signups, Verified Domains and Merge"
+description: "Approve or reject the organization that a portal self-signup created, list the organizations a signup can join, replace the verified e-mail domains of an organization, and preview or run the merge of one organization into another."
+---
+
+## Overview
+
+When a user signs up on an API Portal, the portal can create a new organization for the user. Such an organization has the status `PENDING_APPROVAL` until an operator approves or rejects it. This page covers that signup queue, the **verified e-mail domains** that route a signup to an existing organization, and the **merge** of an organization into another.
+
+All endpoints are under `/apiops/projects/{projectName}/consumer-organizations/{code}` and follow the [Common Contract](/api-reference/apiops-common-contract). They require a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+| Method | Path | What it does |
+|--------|------|--------------|
+| `GET` | `/consumer-organization-signups` | [List](#list-signups) the pending signups of the project |
+| `GET` | `/consumer-organizations/{code}/signup-target-organizations` | [List](#list-signup-targets) the organizations a pending signup can join |
+| `POST` | `/consumer-organizations/{code}/actions/approve-signup` | [Approve](#approve-signup) a pending signup |
+| `POST` | `/consumer-organizations/{code}/actions/reject-signup` | [Reject](#reject-signup) a pending signup |
+| `PUT` | `/consumer-organizations/{code}/verified-domains` | [Replace](#update-verified-domains) the verified e-mail domains |
+| `GET` | `/consumer-organizations/{code}/merge-preview/{targetCode}` | [Preview](#preview-merge) a merge |
+| `POST` | `/consumer-organizations/{code}/actions/merge/{targetCode}` | [Merge](#merge) an organization into another |
+
+## Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` is the Administration project, where portal organizations live. An unknown project answers `404 resourceNotFound` |
+| code | string | Yes | Code of the organization (for a signup: the code of the signup organization) in the project of the path. An unknown code answers `404 resourceNotFound`. Two organizations of one code answer `400 malformedRequest` (`params.reason` = `ambiguousName`) |
+| targetCode | string | Yes, on merge | Code of the other organization, in the same project. An unknown code answers `404 resourceNotFound` |
+
+## Who may call {#who-may-call}
+
+The caller needs the **Organizations** page of the **Portal** group of the system permissions: **View** for a read (`GET`) and **Manage** for a change. This is not an `IDENTITY` project permission. A caller without the page gets `403 permissionDenied`, before the project, the organization, any parameter or the body is looked at.
+
+## The answer of a write
+
+The writes in this page answer `200` with this shape. `result` is the organization, in the shape of [Get Consumer Organization](/api-reference/consumer-organizations/crud/get-consumer-organization) (for the merge, [the moved counts](#preview-merge)).
+
+```json
+{
+  "status": "SUCCESS",
+  "result": { },
+  "changed": true
+}
+```
+
+`changed` is `false` when the stored state already was the target: the service is not called, nothing is written, no e-mail is sent, and a retry is safe.
+
+A store that cannot be read or written answers `503 temporarilyUnavailable` (`params.reason` = `portalsUnavailable`).
+
+## List pending signups {#list-signups}
+
+```
+GET /apiops/projects/{projectName}/consumer-organization-signups
+```
+
+The signup queue of the project of the path: the organizations that a portal self-signup created and that wait for approval (`PENDING_APPROVAL`). This call is not under `/consumer-organizations/{code}`; it has no `code`. Approve or reject a signup with its `organizationCode`, see [Approve a signup](#approve-signup) and [Reject a signup](#reject-signup). Read-only: nothing is written and no external system is called. A person is answered only as the account `email` and `fullName`; no phone, identifier or invitation token is answered.
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default 20, at most 200 |
+| sort | string | No | `code,asc` (default) or `code,desc` |
+
+### Response
+
+`200 OK`, the [paged envelope](/api-reference/apiops-common-contract#pagination):
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "organizationCode": "acme-new",
+      "organizationName": "Acme New",
+      "applicant": { "email": "owner@example.com", "fullName": "Org Owner" },
+      "requestedAt": "2027-01-12T09:30:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["code,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| organizationCode | string | Code of the signup organization. It is the `code` of the signup actions |
+| organizationName | string | The name the applicant typed |
+| applicant | object | The owner account of the signup organization: `email` and `fullName`. `null` when the organization has no owner, and `null` (listed in `unresolvedReferences`) when the account cannot be read |
+| requestedAt | timestamp | When the applicant joined (or was invited to) the signup organization |
+| unresolvedReferences | array of string | `applicant` when the account cannot be read. Absent otherwise |
+
+A size above 200 answers `400 malformedRequest` (`params.reason` = `pageSizeTooLarge`). A store that cannot be read answers `503 temporarilyUnavailable` (`params.reason` = `portalsUnavailable`).
+
+## List the organizations a signup can join {#list-signup-targets}
+
+```
+GET /apiops/projects/{projectName}/consumer-organizations/{code}/signup-target-organizations
+```
+
+The organizations of the signup organization's project that are not pending, rejected or merged, with the signup organization itself left out, by code and name, ordered by name. They are the values you can send as `targetOrganizationCode` to [Approve a signup](#approve-signup), and as `targetCode` to [Preview a merge](#preview-merge). A suspended organization, or one that is not `ACTIVE`, is listed as the screen lists it. Read-only: nothing is written and no external system is called.
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default 20, at most 200. A larger value answers `400 malformedRequest` (`params.reason` = `pageSizeTooLarge`) |
+
+### Response
+
+`200 OK` with the [paged envelope](/api-reference/apiops-common-contract#pagination):
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    { "code": "acme-partners", "name": "Acme Partners" },
+    { "code": "globex-resellers", "name": "Globex Resellers" }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 2,
+  "totalPages": 1,
+  "sort": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| code | string | Code of the organization |
+| name | string | Name, as the screens show it |
+
+## Approve a signup {#approve-signup}
+
+```
+POST /apiops/projects/{projectName}/consumer-organizations/{code}/actions/approve-signup
+```
+
+Approves a pending signup (`PENDING_APPROVAL`). **This grants access.** The body is optional and chooses between two ways.
+
+### Request Body
+
+```json
+{ "newName": "Acme Partners" }
+```
+
+or
+
+```json
+{ "targetOrganizationCode": "acme-partners" }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| newName | string | No | A corrected name for the signup organization, which replaces the name the applicant typed. The code does not change. Not with `targetOrganizationCode` |
+| targetOrganizationCode | string | No | The code of an organization of the same project. The signup is approved **into that existing organization** |
+
+An empty body, or a body with only `newName`, approves the signup organization **as a new organization**. Any other body field answers `400 unknownField`.
+
+**Without `targetOrganizationCode`**, the signup organization becomes `ACTIVE`. Its owners are e-mailed that it was approved, and an owner who has not confirmed the account gets the confirmation e-mail again. An organization that is already `ACTIVE` answers `changed: false`: the service is not called and no e-mail is sent. To rename it, use [Update Consumer Organization](/api-reference/consumer-organizations/crud/update-consumer-organization). Any other status answers `409 lifecycleConflict`.
+
+**With `targetOrganizationCode`**, the signup is approved into the target:
+
+- The applicants become `DEVELOPER` members of the target.
+- Their applications, subscriptions, credentials and pending join requests move to the target.
+- The signup organization is deleted.
+- The applicants are e-mailed that they were added. An unconfirmed applicant gets the confirmation e-mail again.
+
+:::warning
+
+Approval into an existing organization **cannot be undone**, and it is not transactional. The signup organization is not kept, so a repeat of the call answers `404 resourceNotFound`; nothing is written and no e-mail is sent. After a `503`, read the signup and the target organization before you call again: a part of the move may be applied.
+
+:::
+
+### Response
+
+`200 OK`. Without a target, `result` is the signup organization after the approval. With a target, `result` is the **target** organization, and `changed` is `true`.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "code": "acme-partners",
+    "nameDefault": "Acme Partners",
+    "suspended": false
+  },
+  "changed": true
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `newName` was sent with `targetOrganizationCode` (`params.parameter` = `newName`, `params.reason` = `notWithTarget`), or the signup organization itself was named as the target (`params.parameter` = `body`, `params.reason` = `mergeSelf`) |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The signup organization or the target organization is unknown |
+| 409 | lifecycleConflict | `params.reason` is `notPendingApproval` (the organization is not `PENDING_APPROVAL`; `params.status` is its status), `targetNotActive` (the target is not `ACTIVE`, or is suspended) or `mergeSourceNotDiscardable` |
+
+`mergeSourceNotDiscardable` is answered **after the moves**, when the signup organization carries records that outlive a signup. The applicants, their applications and their pending join requests were already moved to the target. The signup organization stays `PENDING_APPROVAL`. Reject it with [Reject a signup](#reject-signup), or ask a System Administrator to review it. `params.detail` says the same.
+
+## Reject a signup {#reject-signup}
+
+```
+POST /apiops/projects/{projectName}/consumer-organizations/{code}/actions/reject-signup
+```
+
+Rejects a pending signup (`PENDING_APPROVAL` to `REJECTED`). The owners of the organization are e-mailed that the signup was rejected. The call has no body. The free-text message of the screen is not taken: a message, or any other body field, answers `400 unknownField`.
+
+### Response
+
+`200 OK` with the organization and `changed`, in the shape of [the answer of a write](#the-answer-of-a-write). An organization that is already `REJECTED` answers `changed: false`: the service is not called and no e-mail is sent.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The organization is unknown |
+| 409 | lifecycleConflict | The organization is not `PENDING_APPROVAL` (`params.reason` = `notPendingApproval`; `params.status` is its status) |
+
+## Replace the verified domains {#update-verified-domains}
+
+```
+PUT /apiops/projects/{projectName}/consumer-organizations/{code}/verified-domains
+```
+
+Replaces the verified e-mail domains of an organization. A portal signup whose e-mail domain is in the list becomes a [join request](/api-reference/consumer-organizations/members-and-join-requests#list-join-requests) to this organization instead of a new organization. No external system is called and no e-mail is sent.
+
+### Request Body
+
+```json
+{
+  "verifiedDomains": ["acme.example", "acme-partners.example"]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| verifiedDomains | array of string | Yes | The whole list. An empty list clears it. A blank entry is dropped, each entry is trimmed and lowercased, and a repeat is kept once. A missing list answers `400 malformedRequest` (`params.parameter` = `verifiedDomains`, `params.reason` = `required`) |
+
+The request must be JSON (`Content-Type: application/json`). Any other body field answers `400 unknownField`.
+
+### Response
+
+`200 OK` with the organization and `changed`. A list that equals the stored one after the normalization answers `changed: false`, and nothing is written.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `verifiedDomains` is missing |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The organization is unknown |
+
+## Preview a merge {#preview-merge}
+
+```
+GET /apiops/projects/{projectName}/consumer-organizations/{code}/merge-preview/{targetCode}
+```
+
+Shows what merging the organization `code` into the organization `targetCode` (same project) would move. Nothing is merged, nothing is written and no external system is called.
+
+### Response
+
+`200 OK`:
+
+```json
+{
+  "organizationCode": "acme-emea",
+  "organizationName": "Acme EMEA",
+  "targetOrganizationCode": "acme-partners",
+  "targetOrganizationName": "Acme Partners",
+  "applicationCount": 3,
+  "membershipCount": 7,
+  "subscriptionCount": 5
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| organizationCode, organizationName | string | The organization that would be merged |
+| targetOrganizationCode, targetOrganizationName | string | The organization it would be merged into |
+| applicationCount | integer | The applications that would move |
+| membershipCount | integer | The memberships that would move |
+| subscriptionCount | integer | The API product subscriptions that would move |
+
+### Errors
+
+The merge's own refusals answer here too.
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | The organization itself is the target (`params.reason` = `mergeSelf`) |
+| 404 | resourceNotFound | The organization or the target is unknown |
+| 409 | lifecycleConflict | `params.reason` is `alreadyMerged` (the organization is already merged) or `targetNotActive` (the target is not `ACTIVE`, or is suspended) |
+
+## Merge an organization into another {#merge}
+
+```
+POST /apiops/projects/{projectName}/consumer-organizations/{code}/actions/merge/{targetCode}
+```
+
+Merges the organization `code` into the organization `targetCode`, as the merge of the screen does. Call [Preview a merge](#preview-merge) first. **The merge cannot be undone.**
+
+- The applications, subscriptions, memberships and account links of the organization move to the target. An account that is a member of both keeps the higher role.
+- The credentials stay with their applications.
+- The organization is marked `MERGED` and kept for audit.
+- The gateways are told of both sides, and the access of the moved credentials is re-deployed.
+- No e-mail is sent.
+
+The call has no body.
+
+:::warning
+
+The merge is not transactional. After a `503`, read the organization and the [merge preview](#preview-merge) before you call again: a part of the merge may be applied.
+
+:::
+
+### Response
+
+`200 OK` with the moved counts, in the shape of [the preview](#preview-merge), as `result`, and `changed: true`:
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "organizationCode": "acme-emea",
+    "organizationName": "Acme EMEA",
+    "targetOrganizationCode": "acme-partners",
+    "targetOrganizationName": "Acme Partners",
+    "applicationCount": 3,
+    "membershipCount": 7,
+    "subscriptionCount": 5
+  },
+  "changed": true
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | The organization itself is the target (`params.reason` = `mergeSelf`) |
+| 404 | resourceNotFound | The organization or the target is unknown |
+| 409 | lifecycleConflict | `params.reason` is `alreadyMerged` (a repeat does not merge again; `params.mergedIntoOrganization` is the code of the organization it was merged into) or `targetNotActive` |
+| 409 | dependencyConflict | The organization still has child organizations (`params.reason` = `sourceHasChildOrganizations`; `params.childOrganizations` lists at most five codes). Move or delete them first. This is narrower than the screen |
+
+## cURL Example
+
+```bash
+# Which organizations can the signup "acme-new" join?
+curl "https://apinizer.example.com/apiops/projects/admin/consumer-organizations/acme-new/signup-target-organizations" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Approve it into an existing organization
+curl -X POST "https://apinizer.example.com/apiops/projects/admin/consumer-organizations/acme-new/actions/approve-signup" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "targetOrganizationCode": "acme-partners" }'
+
+# Route the signups of a domain to an organization
+curl -X PUT "https://apinizer.example.com/apiops/projects/admin/consumer-organizations/acme-partners/verified-domains" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "verifiedDomains": ["acme.example"] }'
+
+# Preview, then merge
+curl "https://apinizer.example.com/apiops/projects/admin/consumer-organizations/acme-emea/merge-preview/acme-partners" \
+  -H "Authorization: Bearer $TOKEN"
+curl -X POST "https://apinizer.example.com/apiops/projects/admin/consumer-organizations/acme-emea/actions/merge/acme-partners" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+## Permissions
+
+- The **Organizations** page of the **Portal** group of the system permissions: **View** for a read, **Manage** for a change. Any other caller gets `403 permissionDenied`
+- The project in the path scopes the organization. `admin` is the Administration project
+
+## Related Documentation
+
+- [Overview, Members and Join Requests](/api-reference/consumer-organizations/members-and-join-requests)
+- [Consumer Organizations API](/api-reference/consumer-organizations)
+- [Common Contract](/api-reference/apiops-common-contract)

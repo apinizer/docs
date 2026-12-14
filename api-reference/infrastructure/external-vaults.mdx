@@ -1,0 +1,612 @@
+---
+title: "External Vaults"
+description: "Lists, reads, creates, replaces and deletes the External Vault connections of a project, previews a replace, activates or deactivates a vault, lists where a vault is used, and browses the secret names and field names inside a vault. A secret value is never returned."
+---
+
+## Overview
+
+These calls expose the **Connections > External Vault** screen. An External Vault connection tells the gateways how to log in to a secret manager (HashiCorp Vault, AWS Secrets Manager, Azure Key Vault, Google Secret Manager or CyberArk Conjur). Environment variables and API client secrets then refer to a secret with a vault reference, `{vault://vault/path#field}`.
+
+| Call | Path |
+|------|------|
+| [List External Vaults](#list-external-vaults) | `GET /apiops/projects/{projectName}/external-vaults` |
+| [Get External Vault](#get-external-vault) | `GET /apiops/projects/{projectName}/external-vaults/{vaultName}` |
+| [Create External Vault](#create-external-vault) | `POST /apiops/projects/{projectName}/external-vaults` |
+| [Replace External Vault](#replace-external-vault) | `PUT /apiops/projects/{projectName}/external-vaults/{vaultName}` |
+| [Preview Change](#preview-change) | `POST /apiops/projects/{projectName}/external-vaults/{vaultName}/change-preview` |
+| [Delete External Vault](#delete-external-vault) | `DELETE /apiops/projects/{projectName}/external-vaults/{vaultName}` |
+| [List Usages](#list-usages) | `GET /apiops/projects/{projectName}/external-vaults/{vaultName}/usages` |
+| [Set Status](#set-status) | `PUT /apiops/projects/{projectName}/external-vaults/{vaultName}/status` |
+| [List Secrets](#list-secrets) | `GET /apiops/projects/{projectName}/external-vaults/{vaultName}/secrets` |
+| [List Secret Fields](#list-secret-fields) | `GET /apiops/projects/{projectName}/external-vaults/{vaultName}/secrets/fields` |
+
+All calls follow the [Common Contract](/api-reference/apiops-common-contract): the error envelope, the `errorKey` values, the correlation ID and the paging fields are described there.
+
+## Authentication and permissions
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The rules are those of the External Vault screen:
+
+| Calls | Who may call them |
+|-------|-------------------|
+| List, Get, List Usages, List Secrets, List Secret Fields | **CONNECTIONS** view in the project, the system project manager, or the system administrator |
+| Create, Replace, Preview Change, Delete, Set Status | **CONNECTIONS** manage in the project, the system project manager, or the system administrator |
+
+A caller without the permission gets the `404 resourceNotFound` of an unknown project, before the name or the body is read.
+
+## Scope {#scope}
+
+A vault is found only in the project of the path. The vaults of the Administration menu are addressed with `admin` as `projectName`, and only the system administrator may do that. A vault of another project answers `404 resourceNotFound`, exactly as an unknown name does.
+
+A vault is addressed by its exact name (case-sensitive). When two vaults of the project share a name, the call answers `400 malformedRequest` with `params.reason = ambiguousName`, `params.parameter = externalVault` and `params.value`.
+
+Vault names are unique across the whole installation, because a vault reference names the vault. A name another project holds is a `409 duplicateName`.
+
+## Secrets are write-only {#secrets}
+
+A login secret is never returned. A read carries a flag for each one instead:
+
+| Write-only field | Read flag | Used by login type |
+|------------------|-----------|--------------------|
+| secretId | secretIdSet | `APPROLE` |
+| token | tokenSet | `TOKEN` |
+| secretAccessKey | secretAccessKeySet | `ACCESS_KEY` |
+| clientSecret | clientSecretSet | `SERVICE_PRINCIPAL` |
+| serviceAccountKey | serviceAccountKeySet | `SERVICE_ACCOUNT_KEY` |
+| apiKey | apiKeySet | `API_KEY` |
+
+In a body, a secret that is left out or empty keeps the stored value. A kept secret goes only where it went before: when the vault type, the login type, or any field that decides where the login goes or who logs in changes, the secret of the login must be sent again. See [Replace External Vault](#replace-external-vault).
+
+No call stores a secret in a log or returns it in an error.
+
+## Vault object {#vault-object}
+
+The body of Create and Replace, and the answer of Get, share one shape.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Required. Lower-case letters, digits and dashes, at most 128 characters; it cannot start with a dash. A vault reference names the vault with it |
+| description | string | Description |
+| enabled | boolean | `true` deploys the vault to the gateways, `false` keeps it undeployed. Default `true` |
+| vaultType | string | `HASHICORP_VAULT`, `AWS_SECRETS_MANAGER`, `AZURE_KEY_VAULT`, `GOOGLE_SECRET_MANAGER` or `CYBERARK_CONJUR`. Default `HASHICORP_VAULT` |
+| authType | string | The login type. Each vault type accepts a fixed set (see the table below). A value the vault type does not support is replaced by the first one of the type |
+| address | string | Vault address. HashiCorp Vault, Azure Key Vault and CyberArk Conjur |
+| namespace | string | HashiCorp Vault namespace |
+| kvMountPath | string | HashiCorp Vault KV mount path. Default `kv` |
+| kvVersion | integer | HashiCorp Vault KV version, `1` or `2`. Default `2` |
+| region | string | AWS region |
+| endpointUrl | string | AWS endpoint URL override |
+| gcpProjectId | string | Google Cloud project ID |
+| account | string | CyberArk Conjur account |
+| basePath | string | Base path that every reference path is under |
+| defaultField | string | The field that is read when a reference names none |
+| role | string | Kubernetes login role (`KUBERNETES`) |
+| authMountPath | string | Login mount path |
+| roleId | string | AppRole role ID (`APPROLE`) |
+| accessKeyId | string | AWS access key ID (`ACCESS_KEY`) |
+| tenantId | string | Azure tenant ID (`SERVICE_PRINCIPAL`) |
+| clientId | string | Azure client ID (`SERVICE_PRINCIPAL`) |
+| login | string | CyberArk Conjur host login (`API_KEY`) |
+| refreshSeconds | integer | Seconds a read value is kept before it is read again. Default `300` |
+| retryAfterFailureSeconds | integer | Seconds before a failed read is tried again. Default `30` |
+| keepLastValueMinutes | integer | Minutes the last value is still used while the vault cannot be read. Default `15` |
+| circuitBreakerEnabled | boolean | Circuit breaker for the vault calls. Empty inherits the global setting |
+| errorThresholdValue | integer | Circuit breaker error threshold. Empty inherits the global setting |
+| sleepWindow | integer | Circuit breaker sleep window. Empty inherits the global setting |
+| mTLSSettings | object | mTLS settings of the calls to the vault. See below |
+| secretId, token, secretAccessKey, clientSecret, serviceAccountKey, apiKey | string | Login secrets. Write-only (see [Secrets are write-only](#secrets)) |
+| secretIdSet, tokenSet, secretAccessKeySet, clientSecretSet, serviceAccountKeySet, apiKeySet | boolean | Read-only. `true` when the secret is stored |
+
+Login types by vault type, and the secret each type needs:
+
+| vaultType | authType (the first is the default) | Needs |
+|-----------|-------------------------------------|-------|
+| HASHICORP_VAULT | `KUBERNETES`, `APPROLE`, `TOKEN` | `role`; `roleId` and `secretId`; `token` |
+| AWS_SECRETS_MANAGER | `IAM_ROLE`, `ACCESS_KEY` | Nothing (the role of the pod or host); `accessKeyId` and `secretAccessKey` |
+| AZURE_KEY_VAULT | `MANAGED_IDENTITY`, `SERVICE_PRINCIPAL` | Nothing; `tenantId`, `clientId` and `clientSecret` |
+| GOOGLE_SECRET_MANAGER | `WORKLOAD_IDENTITY`, `SERVICE_ACCOUNT_KEY` | Nothing; `serviceAccountKey` |
+| CYBERARK_CONJUR | `API_KEY` | `login` and `apiKey` |
+
+The location a vault needs is `address` (HashiCorp Vault, Azure Key Vault), `region` (AWS), `gcpProjectId` (Google) or `address` and `account` (CyberArk Conjur).
+
+### mTLS settings
+
+| Field | Type | Description |
+|-------|------|-------------|
+| enabled | boolean | `true` when the calls to the vault present a client certificate. Default `false` |
+| skipSslVerification | boolean | `true` when the server certificate of the vault is not verified. Default `false` |
+| keyStoreName | string | Key store (client certificate) by name. The vault's project's or the Administration's. Absent keeps the stored one, an empty string clears it. In an answer it is empty when the stored one is not one the vault may use |
+| trustStoreName | string | Trust store by name. Same rules as `keyStoreName` |
+| certificateName | string | PEM certificate trusted for the vault's server, by name. Same rules |
+| supportedProtocolList | array of string | TLS protocols offered: `TLS_1_3`, `TLS_1_2`, `TLS_1_1`, `TLS_1_0`, `SSL_3_0` |
+| hostnameVerifierType | string | Hostname verification. `NOOP` (default) or `DEFAULT`. `STRICT` and `BROWSER_COMPAT` are deprecated and behave as `DEFAULT` |
+
+A name resolves in the vault's own project first and then in the Administration. For a vault of the Administration it resolves in the Administration first and then in any project. A name that no usable key store or certificate holds answers `400 malformedRequest` with `params.reason = referenceNotResolved`. Two records of one name in the scope that holds it answer `ambiguousName`.
+
+```json
+{
+  "name": "corp-vault",
+  "description": "Production secrets",
+  "enabled": true,
+  "vaultType": "HASHICORP_VAULT",
+  "authType": "APPROLE",
+  "address": "https://vault.internal.example.com:8200",
+  "namespace": "payments",
+  "kvMountPath": "kv",
+  "kvVersion": 2,
+  "basePath": "apinizer",
+  "defaultField": "value",
+  "authMountPath": "approle",
+  "roleId": "a1b2c3d4-0000-0000-0000-000000000000",
+  "refreshSeconds": 300,
+  "retryAfterFailureSeconds": 30,
+  "keepLastValueMinutes": 15,
+  "mTLSSettings": {
+    "enabled": false,
+    "skipSslVerification": false,
+    "supportedProtocolList": ["TLS_1_3", "TLS_1_2"],
+    "hostnameVerifierType": "DEFAULT"
+  },
+  "secretIdSet": true,
+  "tokenSet": false,
+  "secretAccessKeySet": false,
+  "clientSecretSet": false,
+  "serviceAccountKeySet": false,
+  "apiKeySet": false
+}
+```
+
+## Write answer {#write-answer}
+
+Create, Replace, Delete and Set Status answer with the write envelope of the [Common Contract](/api-reference/apiops-common-contract#write-responses): `status`, the stored vault in `result` and the `runtimeDeployment` of the gateways. A vault resource has no `resourceVersion`, so none is returned and `If-Match` is not used.
+
+```json
+{
+  "status": "SUCCESS",
+  "result": { "name": "corp-vault", "enabled": true },
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+An enabled vault is deployed to the gateways, a disabled one is undeployed. `runtimeDeployment.state` is `DEGRADED` when a gateway did not acknowledge; the change is stored all the same.
+
+## List External Vaults {#list-external-vaults}
+
+Lists the vaults of the project, sorted by name.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/external-vaults
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+There is no `sort` parameter.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "name": "corp-vault",
+      "description": "Production secrets",
+      "vaultType": "HASHICORP_VAULT",
+      "enabled": true
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "sort": ["name,asc", "id,asc"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| name | string | Vault name |
+| description | string | Description |
+| vaultType | string | Vault product |
+| enabled | boolean | `true` when the vault is deployed to the gateways |
+
+Use [Get External Vault](#get-external-vault) for every field of one vault.
+
+## Get External Vault {#get-external-vault}
+
+Reads one vault. The answer is the [vault object](#vault-object) with the secret flags and no secret. It can be sent back unchanged to [Replace External Vault](#replace-external-vault).
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/external-vaults/{vaultName}
+```
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectName | string | Yes | Project name. `admin` for the vaults of the Administration |
+| vaultName | string | Yes | Exact name of the vault |
+
+### Response (200 OK)
+
+The [vault object](#vault-object) shown above.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.reason = ambiguousName`: two vaults share the name |
+| 404 | resourceNotFound | The project or the vault is unknown, or the caller lacks the permission. `params` carries `project` and `externalVault` |
+
+## Create External Vault {#create-external-vault}
+
+Adds a vault to the project. The call stores the configuration and deploys it when `enabled` is true. It does not connect to the vault: use [List Secrets](#list-secrets) afterwards to check that the login works.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/external-vaults
+```
+
+### Request Body
+
+The [vault object](#vault-object) with the secrets of the chosen login type. `name` is required. A field that is left out takes the value of a new vault. Read-only flags (`secretIdSet`, and so on) are accepted and ignored.
+
+```json
+{
+  "name": "corp-vault",
+  "vaultType": "HASHICORP_VAULT",
+  "authType": "APPROLE",
+  "address": "https://vault.internal.example.com:8200",
+  "basePath": "apinizer",
+  "roleId": "a1b2c3d4-0000-0000-0000-000000000000",
+  "secretId": "SECRET_ID_VALUE"
+}
+```
+
+### Response (201 Created)
+
+The [write answer](#write-answer) with the stored vault in `result`. The `Location` header is the address of the new vault.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = body`, `reason = required`: no body. `parameter = name`, `reason = required`: no name. `reason = invalidName`: the name breaks the vault name rule (`params.detail`) or contains a character that a path cannot carry (`params.character`). `reason = externalVaultIncomplete`: the location of the vault type or a field of the login type is empty (`params.vaultType`, `params.authType`). `reason = referenceNotResolved` or `ambiguousName`: a key store, trust store or certificate name in `mTLSSettings` |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project is unknown, or the caller lacks the permission |
+| 409 | duplicateName | Another vault anywhere in the installation has this name. Nothing is saved |
+
+## Replace External Vault {#replace-external-vault}
+
+Replaces the whole vault. Send every field, as Get answers it: a plain field that is left out is stored empty, or with the default that Get answers for it.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/external-vaults/{vaultName}
+```
+
+### Request Body
+
+The [vault object](#vault-object). The rules of Create apply.
+
+- A login secret that is left out or empty keeps the stored one.
+- A kept secret goes only where it went before. When the vault type, the login type, `address`, `namespace`, `region`, `endpointUrl`, `gcpProjectId`, `account`, `authMountPath`, `roleId`, `accessKeyId`, `tenantId`, `clientId`, `login` or the mTLS settings change, the secret of the login must be sent again. Otherwise the call answers `400 malformedRequest` with `params.reason = secretReentryRequired`, `params.parameter` and `params.fields` naming the secret, and nothing is stored. A login that sends no secret (`KUBERNETES`, `IAM_ROLE`, `MANAGED_IDENTITY`, `WORKLOAD_IDENTITY`) is not asked.
+- A key store, trust store or certificate name that is left out keeps the stored one. An empty string clears it.
+- A different `name` renames the vault. A vault that environment variables or API client secrets read from cannot be renamed.
+
+### Response (200 OK)
+
+The [write answer](#write-answer). The vault is deployed again, or undeployed when `enabled` is false.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | The refusals of [Create](#create-external-vault), and `reason = secretReentryRequired` |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project or the vault is unknown, or the caller lacks the permission |
+| 409 | duplicateName | The new name is taken |
+| 409 | dependencyConflict | `params.reason = externalVaultRenameInUse`: environment variables or API client secrets read from the vault, so it cannot be renamed |
+
+## Preview Change {#preview-change}
+
+Shows which fields an update would change, before you send it. It takes the body of [Replace External Vault](#replace-external-vault), builds the vault in the same way the replace does, and stores, deploys and sends nothing. It does not connect to the vault.
+
+### Endpoint
+
+```
+POST /apiops/projects/{projectName}/external-vaults/{vaultName}/change-preview
+```
+
+### Request Body
+
+The body of Replace, field for field. The answer of Get is accepted too. A login secret that is left out keeps the stored one and is no change.
+
+### Response (200 OK)
+
+```json
+{
+  "changed": true,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "address",
+      "label": "Address",
+      "kind": "CHANGED",
+      "valueType": "TEXT",
+      "before": "https://vault.internal.example.com:8200",
+      "after": "https://vault2.internal.example.com:8200",
+      "masked": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| changed | boolean | `false` when the update would save the same settings again |
+| truncated | boolean | `true` when the list stopped at its limit of 300 changes |
+| changes | array | The changes, in the order of the record's fields. Each item has `section` (absent when there are no groups), `path`, `label`, `kind` (`ADDED`, `REMOVED` or `CHANGED`), `valueType`, `before`, `after` and `masked` |
+
+The items are described in [Preview Connection Change](/api-reference/infrastructure/connection-checks#preview-connection-change). A secret that changes is listed with `masked = true` and no value. No internal identifier is returned.
+
+### Errors
+
+The preview answers the refusals of Replace that are made before the save.
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | A refusal of [Replace External Vault](#replace-external-vault), `secretReentryRequired` included |
+| 400 | unknownField | The body has a field the call does not know |
+| 404 | resourceNotFound | The project or the vault is unknown, or the caller lacks the permission |
+| 409 | duplicateName, dependencyConflict | As in Replace |
+
+## Delete External Vault {#delete-external-vault}
+
+Deletes a vault and takes it off the gateways.
+
+### Endpoint
+
+```
+DELETE /apiops/projects/{projectName}/external-vaults/{vaultName}
+```
+
+A `DELETE` takes no body.
+
+### Behavior
+
+- A vault that environment variables or API client secrets still read from is not deleted. The call answers `409 dependencyConflict` with `params.reason = externalVaultInUse` and nothing changes. Use [List Usages](#list-usages) to see every use.
+- Otherwise the vault is undeployed from the gateways first, then deleted. A gateway that does not confirm the undeploy answers `409 lifecycleConflict` with `params.reason = AssetLifecycle.deleteUndeployFailed` and `params.deploymentResult`, and nothing is deleted. Send the call again later. There is no `force` on this call.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  }
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project or the vault is unknown, or the caller lacks the permission |
+| 409 | dependencyConflict | `params.reason = externalVaultInUse`. `params` also carries `project`, `externalVault`, `usages` (at most 5 uses in this project that the caller may read), `listed`, `otherProjects`, `noAccess` and `total` |
+| 409 | lifecycleConflict | `params.reason = AssetLifecycle.deleteUndeployFailed` |
+
+## List Usages {#list-usages}
+
+Lists the places that read from the vault: environment variables and API client secrets. Use it before you rename or delete a vault.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/external-vaults/{vaultName}/usages
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| page | integer | No | Zero-based page index. Default `0` |
+| size | integer | No | Rows per page. Default `20`, at most `200` |
+
+The rows are sorted by kind, name, environment and label.
+
+### Response (200 OK)
+
+```json
+{
+  "status": "SUCCESS",
+  "items": [
+    {
+      "kind": "ENVIRONMENT_VARIABLE",
+      "name": "DB_PASSWORD",
+      "environmentName": "production",
+      "global": false
+    },
+    {
+      "kind": "API_CLIENT_SECRET",
+      "name": "mobile-app",
+      "label": "v2"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 2,
+  "totalPages": 1,
+  "sort": [],
+  "otherProjects": 0,
+  "noAccess": 0
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| kind | string | `ENVIRONMENT_VARIABLE` or `API_CLIENT_SECRET` |
+| name | string | The variable name, or the client ID of the API client |
+| label | string | API client secrets only. The label of the secret version |
+| environmentName | string | Environment variables only. The environment of the value. Empty for a global value |
+| global | boolean | Environment variables only. `true` for the global value |
+| projectName | string | Present only under `admin`, which lists the uses of every project |
+| otherProjects | integer | Uses in other projects. Counted, never listed |
+| noAccess | integer | Uses in this project of a kind the caller may not read. Counted, never listed |
+
+Only the uses in the project of the path of a kind the caller may read are listed. Environment variables need **GLOBAL_SETTINGS** view or manage, API client secrets need **IDENTITY** view or manage. Under `admin`, the system administrator sees every use. A revoked API client secret is not a use. No secret path is returned.
+
+## Set Status {#set-status}
+
+Activates (deploys) or deactivates (undeploys) a vault. The settings stay.
+
+### Endpoint
+
+```
+PUT /apiops/projects/{projectName}/external-vaults/{vaultName}/status
+```
+
+### Request Body
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| enabled | boolean | Yes | `true` deploys the vault to the gateways, `false` undeploys it |
+
+```json
+{ "enabled": false }
+```
+
+This is the Activate and Deactivate button of the screen. The field rules of a replace are not checked.
+
+### Response (200 OK)
+
+The [write answer](#write-answer) with the vault in `result`.
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = body` or `enabled`, `reason = required` |
+| 404 | resourceNotFound | The project or the vault is unknown, or the caller lacks the permission |
+
+## List Secrets {#list-secrets}
+
+Lists the secret names under the base path of the vault. Use it to find the path of a secret before you write a vault reference.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/external-vaults/{vaultName}/secrets
+```
+
+The Manager logs in to the vault with the stored settings and secrets and lists the names. It reads nothing else, stores nothing, and no secret value is read or returned. The names are relative to the base path, at most 500.
+
+### Response (200 OK)
+
+```json
+{
+  "success": true,
+  "items": ["payments/db", "payments/smtp", "shared/jwt-signing"]
+}
+```
+
+A vault that cannot be read still answers `200 OK`, with `success = false`, a fixed reason and a fixed sentence. The vault's own text (an address, a file path, an exception) is never returned.
+
+```json
+{
+  "success": false,
+  "reason": "unreachable",
+  "detail": "The Manager could not connect to the vault, or the vault did not answer in time.",
+  "items": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| success | boolean | `true` when the vault was read |
+| reason | string | Present when `success` is `false`. See the table below |
+| detail | string | A fixed sentence for the reason |
+| items | array of string | The secret names. Empty on failure |
+
+| reason | Meaning |
+|--------|---------|
+| unreachable | The Manager could not connect to the vault, or it did not answer in time |
+| tlsSettings | The mTLS settings of the vault could not be applied |
+| accessDenied | The vault refused the login or the request |
+| notFound | The vault found no secret or folder at that path |
+| loginIncomplete | A login setting of the vault is missing |
+| invalidSettings | A stored setting (address, endpoint URL or key) could not be used |
+| failed | The vault could not be read, for another reason |
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 404 | resourceNotFound | The project or the vault is unknown, the caller lacks the permission, or the key store or trust store of the vault's mTLS settings belongs to another project than the vault's own or the Administration's |
+
+## List Secret Fields {#list-secret-fields}
+
+Lists the field names of one secret. Use it to find the `#field` part of a vault reference.
+
+### Endpoint
+
+```
+GET /apiops/projects/{projectName}/external-vaults/{vaultName}/secrets/fields?path=payments/db
+```
+
+### Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| path | string | Yes | Path of the secret, relative to the base path, as [List Secrets](#list-secrets) returns it |
+
+The Manager reads the secret with the stored settings and returns its field names only. The values are discarded.
+
+### Response (200 OK)
+
+The answer of [List Secrets](#list-secrets), with the field names in `items`, and the same `success = false` answers.
+
+```json
+{
+  "success": true,
+  "items": ["username", "password", "host"]
+}
+```
+
+### Errors
+
+| Status | Error key | Cause |
+|--------|-----------|-------|
+| 400 | malformedRequest | `params.parameter = path`, `reason = required`: the path is empty. `reason = dotSegment`: the path has a `.` or `..` segment (a backslash counts as a slash), which would read outside the base path |
+| 404 | resourceNotFound | As in [List Secrets](#list-secrets) |
+
+## Related Documentation
+
+- [Infrastructure APIs](/api-reference/infrastructure-apis)
+- [Common Contract](/api-reference/apiops-common-contract)
+- [Environment Variables](/api-reference/environment-variables)

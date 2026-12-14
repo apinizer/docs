@@ -1,0 +1,273 @@
+---
+title: "Subscription Actions"
+description: "Approves, rejects, disables and cancels an API product subscription of a portal, moves an approved subscription to another plan, and approves a waiting plan change. An approval grants access and deploys it to the gateways."
+---
+
+## Overview
+
+These calls are the actions of the **Portal > Subscriptions** page, and the **Unregister** action of the application's **Subscriptions** tab. Each one goes through the same service as the screen. To read subscriptions, see [Portal Subscriptions](/api-reference/portal/portal-subscriptions). A subscription is addressed by the name of its API product and the `applicationKey` of its application, see [How a subscription is addressed](/api-reference/portal/portal-subscriptions#addressing).
+
+| Call | Path |
+|------|------|
+| [Approve Subscription](#approve-subscription) | `POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/approve` |
+| [Reject Subscription](#reject-subscription) | `POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/reject` |
+| [Disable Subscription](#disable-subscription) | `POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/disable` |
+| [Cancel Subscription](#cancel-subscription) | `DELETE /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}` |
+| [Change Plan](#change-plan) | `POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/change-plan` |
+| [Approve Plan Change](#approve-plan-change) | `POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/approve-plan-change` |
+
+## Authentication
+
+Requires a Personal API Access Token.
+
+```
+Authorization: Bearer YOUR_TOKEN
+```
+
+The token's user needs a system permission of the Portal group, at Manage:
+
+| Call | Portal page |
+|------|-------------|
+| Approve, Reject, Disable, Change Plan, Approve Plan Change | **Requests** |
+| Cancel | **API Products** |
+
+A caller without it answers `403 permissionDenied`, before the portal is looked up. See [Permissions](/api-reference/portal-management#permissions).
+
+### Path Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| portalName | string | Yes | Exact portal name |
+| productName | string | Yes | Name of an API product of the portal. An unknown name answers `404 resourceNotFound` with `params.apiProduct` |
+| applicationKey | string | Yes | Key of the subscribing application |
+
+## The answer of an action {#answer}
+
+Every action answers `200 OK`, the cancel included, with the [write envelope](/api-reference/portal-management#mutation-answer):
+
+```json
+{
+  "status": "SUCCESS",
+  "result": {
+    "productName": "Payments Starter",
+    "applicationKey": "app_2d7e9b",
+    "applicationName": "Mobile App",
+    "organizationCode": "acme",
+    "organizationName": "Acme Corp",
+    "account": { "email": "dev@example.com", "fullName": "Dev User" },
+    "status": "APPROVED",
+    "planName": "Free",
+    "pendingPlanName": null,
+    "createdDate": "2027-01-12T09:30:00Z",
+    "approvedDate": "2027-01-12T10:05:00Z",
+    "limitBindings": [
+      { "family": "REQUEST_RATE", "status": "ACTIVE", "profileNames": ["standard-rate"] }
+    ]
+  },
+  "runtimeDeployment": {
+    "state": "IN_SYNC",
+    "environments": [
+      { "name": "production", "acknowledged": true }
+    ]
+  },
+  "changed": true
+}
+```
+
+- `result` is the [subscription](/api-reference/portal/portal-subscriptions#subscription-object). The answer of a disable or a cancel shows the subscription as it was, with `status` `DISABLED` or `UNSUBSCRIBED`.
+- `runtimeDeployment` is present when the action pushed to the gateways. A push that failed is `"state": "DEGRADED"` with `200`: the stored change is kept. An action that pushed nothing has no `runtimeDeployment`. See [Write responses](/api-reference/apiops-common-contract#write-responses).
+- `changed` is `false` when the stored state already was the target.
+
+### The same state is a no-op {#same-state}
+
+The action reads the stored status first. When it already is the target, the service is not called: nothing is written, nothing is deployed, no e-mail is sent and `changed` is `false`. A status that the action does not start from answers `409 lifecycleConflict` and nothing is written.
+
+### Failures that several actions share {#shared-errors}
+
+| Status | `errorKey` | `params.reason` | When |
+|--------|------------|-----------------|------|
+| 409 | lifecycleConflict | subscriptionStatusConflict | The stored status offers no such transition. `params.action`, `params.status` and `params.from` (the statuses the action starts from) say which |
+| 409 | lifecycleConflict | productEnvironmentMissing | A deploying action on a product that has no environment. Nothing is written. `params.productName` and `params.detail` say what to do |
+| 409 | lifecycleConflict | planLimitProfileUnusable | The plan that becomes live names a limit profile that is missing, inactive or of another family. Nothing is written. `params.planName`, `params.family` and `params.detail` |
+| 409 | lifecycleConflict | subscriptionStoredNotApplied | The service stored the change and a later step failed (a limit profile, the deploy). A repeat of the call answers `changed: false` and repairs nothing; fix the cause, then save the subscription on the screen. `params` carries `action`, `status`, `planName`, `cause` and `detail` |
+| 400 | malformedRequest | ambiguousName | Two subscriptions at the chosen level |
+| 403 | permissionDenied | | The caller lacks the page |
+| 404 | resourceNotFound | | The portal, the API product or the subscription is not found (`params.portal`, `params.apiProduct`, `params.subscription`) |
+| 503 | temporarilyUnavailable | portalsUnavailable | The store cannot be read or written |
+
+## Approve Subscription {#approve-subscription}
+
+Approves a waiting or a rejected subscription (`WAITING` or `REJECTED` to `APPROVED`). **The approval grants access.** It is the screen's save, which:
+
+- deploys the application's access to the product's API proxies and API proxy groups to the gateways;
+- gives an application without any identity its first API client (its secret is not answered; rotate the client to get one);
+- applies the plan's limit profiles to the application;
+- e-mails the subscriber that access was approved, when the portal has an e-mail connection.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/approve
+```
+
+### Request Body
+
+Optional.
+
+```json
+{
+  "acknowledgeLimitProfileSwitch": true
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| acknowledgeLimitProfileSwitch | boolean | No | `true` moves a shared AI token budget binding of the application to the profile of this plan (the screen's Switch choice). Left out or `false`, the binding keeps its profile and the family is listed in `limitProfileConflicts` of the answer |
+
+Any other field answers `400 unknownField`.
+
+The profile switch is taken only by the approving call itself. An approve of an already approved subscription is `changed: false` and switches nothing; the binding is then moved on the screen.
+
+### Response (200 OK)
+
+The [answer of an action](#answer). When a shared binding kept another profile, `result.limitProfileConflicts` lists the limit families (for example `["AI_TOKEN_BUDGET"]`).
+
+### Errors
+
+The [shared failures](#shared-errors). The subscription must be `WAITING` or `REJECTED` (or already `APPROVED`, which is a no-op).
+
+## Reject Subscription {#reject-subscription}
+
+Rejects a waiting subscription (`WAITING` to `REJECTED`). No access is deployed. It is the screen's save, which e-mails the subscriber that the request was rejected, when the portal has an e-mail connection. A rejected subscription can be approved later.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/reject
+```
+
+No request body. No gateway is called.
+
+### Response (200 OK)
+
+The [answer of an action](#answer), without `runtimeDeployment`. The subscription must be `WAITING` (or already `REJECTED`, which is a no-op); another status answers `409 subscriptionStatusConflict`.
+
+## Disable Subscription {#disable-subscription}
+
+Ends an approved subscription (`APPROVED` to `DISABLED`). **Access is revoked.** It is the screen's save, which:
+
+- releases the limit bindings of the subscription (a binding that another approved subscription of the application still uses stays);
+- deletes the subscription;
+- undeploys the application's access to the product from the gateways;
+- e-mails the subscriber that access was revoked, when the portal has an e-mail connection.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/disable
+```
+
+No request body.
+
+### Response (200 OK)
+
+The [answer of an action](#answer) with the subscription as it was and `status` `DISABLED`.
+
+The subscription row is deleted. The same call again answers `404 resourceNotFound` (`params.subscription`) when the pair has no other subscription, or `409 lifecycleConflict` (`subscriptionStatusConflict`) when an earlier rejected subscription of the pair remains. The service is not called again then, so nothing is undeployed and no e-mail is sent.
+
+## Cancel Subscription {#cancel-subscription}
+
+Cancels a subscription that is `WAITING` or `APPROVED`, or that an earlier disable or cancel left as `DISABLED` or `UNSUBSCRIBED` after a failure (the cancel then completes the removal). It is the **Unregister** action of the application's **Subscriptions** tab. It releases the limit bindings (a binding that another approved subscription of the application still uses stays), deletes the subscription, undeploys the application's access to the product from the gateways, and e-mails the subscriber with the rejection template, when the portal has an e-mail connection.
+
+### Endpoint
+
+```
+DELETE /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}
+```
+
+No request body.
+
+### Response (200 OK)
+
+Not `204`. The [answer of an action](#answer) with the subscription as it was, `status` `UNSUBSCRIBED`, `changed: true` and `runtimeDeployment` when access was undeployed.
+
+A subscription whose only row is a rejected one answers `409 lifecycleConflict` (`subscriptionStatusConflict`, with `params.status` and `params.from`); nothing is written or sent. After the cancel the row is gone, so a repeat answers as described under [Disable Subscription](#disable-subscription).
+
+## Change Plan {#change-plan}
+
+Moves an approved subscription to another plan of its API product (the screen's **Change plan**). A retired plan is refused.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/change-plan
+```
+
+### Request Body
+
+```json
+{
+  "planName": "Gold"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| planName | string | Yes | Name of a plan of the subscription's API product. A retired plan answers `400 planRetired` |
+
+- A plan that is approved automatically becomes the live plan at once: the application's access is deployed to the gateways again with the new plan, and its limit profiles are applied.
+- A plan that needs manual approval is parked as `pendingPlanName`. The live plan keeps working, and nothing is deployed, until [Approve Plan Change](#approve-plan-change).
+- No e-mail is sent.
+- When the plan already is the live plan (and no change waits), or already is the waiting plan, nothing is written and `changed` is `false`.
+
+### Response (200 OK)
+
+The [answer of an action](#answer).
+
+### Errors
+
+The [shared failures](#shared-errors), and:
+
+| Status | `errorKey` | `params` | When |
+|--------|------------|----------|------|
+| 400 | malformedRequest | `parameter = planName`, `reason = required` | `planName` is missing or blank |
+| 400 | malformedRequest | `parameter = planName`, `reason = planRetired` | The plan is retired |
+| 400 | unknownField | | The body has another field |
+| 404 | resourceNotFound | `apiPlan` | No plan of that name in the product |
+| 409 | lifecycleConflict | `reason = subscriptionStatusConflict` | The subscription is not `APPROVED` |
+
+## Approve Plan Change {#approve-plan-change}
+
+Approves the plan change that a subscription waits on: `pendingPlanName` becomes the live plan, the application's access is deployed to the gateways again with it, and its limit profiles are applied. No e-mail is sent.
+
+### Endpoint
+
+```
+POST /apiops/portals/{portalName}/api-products/{productName}/subscriptions/{applicationKey}/actions/approve-plan-change
+```
+
+No request body.
+
+### Response (200 OK)
+
+The [answer of an action](#answer). When no change waits, nothing is written and `changed` is `false`. A waiting change on a subscription that is not `APPROVED` answers `409 subscriptionStatusConflict`.
+
+### Errors
+
+The [shared failures](#shared-errors).
+
+## cURL Example
+
+```bash
+# Approve the subscription of the application app_2d7e9b to "Payments Starter"
+curl -X POST "https://apinizer.example.com/apiops/portals/partner-portal/api-products/Payments%20Starter/subscriptions/app_2d7e9b/actions/approve" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "acknowledgeLimitProfileSwitch": false }'
+```
+
+## Related Documentation
+
+- [Portal Subscriptions](/api-reference/portal/portal-subscriptions) - List subscriptions and read the overview of an API product
+- [Portal Management API](/api-reference/portal-management) - Shared rules of the portal endpoints
+- [Common Contract](/api-reference/apiops-common-contract) - Error envelope, error keys, write responses

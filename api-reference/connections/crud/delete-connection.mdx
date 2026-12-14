@@ -6,7 +6,7 @@ description: "Deletes an existing connection from a project. The connection is p
 ## Endpoint
 
 ```
-DELETE /apiops/projects/{projectName}/connections/{connectionName}/
+DELETE /apiops/projects/{projectName}/connections/{connectionName}
 ```
 
 ## Authentication
@@ -76,6 +76,30 @@ This endpoint does not require a request body.
 
 - Connection name does not exist
 - Connection name is empty
+- The delete is refused because of the way the connection is used (see below)
+
+### Error Response (400 Bad Request) - delete refused because of usage
+
+A connection that other records use can be deleted. Apinizer removes the connection from those records after the delete: a single field becomes empty, an entry is removed from a list, and a deployed API proxy or API proxy group that changes is marked "redeploy required". Apinizer does not redeploy it. The delete is refused with `400` only in these cases:
+
+- the usage of the connection cannot be read completely (retry the request);
+- a record outside your projects or permissions uses the connection: a record of another project, a record without a project, or a record on a screen that you may not view;
+- an environment uses the connection;
+- an AI, MCP or A2A proxy uses the connection and you do not have the `AI_DEVELOPMENT` permission.
+
+System administrators and system analysts have full scope. When the delete is refused because of users, `resultMessage` names them:
+
+```json
+{
+  "status": "FAILURE",
+  "resultMessage": "The connection cannot be deleted because it is still used by: disk-alert (Alert, Project ops), weekly-report (Scheduled Report, Project ops) and 2 more. 1 more in other projects. See Used By on the detail page."
+}
+```
+
+- The sentence names at most 5 records as `name (Type, Project P)`. `and N more` counts further records you may see.
+- `N more in other projects.` and `N more you do not have permission to view.` count records that are not named.
+- A system administrator sees every name. Any other user sees only the names of records in the project of the connection, on screens the user may view.
+- The check covers Email, SNMP, Linux Script and database connection pools, and every other connection type of this page. These users count: alerts, scheduled reports, uptime monitors, anomaly detectors, quota alerts, promotion targets, database and LDAP authentication, SIEM, portal and general settings, environments, integration flows, DB-2-API and API proxy policies. An environment that uses the connection is named in the same sentence.
 
 ### Error Response (401 Unauthorized)
 
@@ -87,11 +111,61 @@ This endpoint does not require a request body.
 ```
 
 
+### Error Response (409 Conflict)
+
+A gateway did not confirm the undeploy, so Apinizer did not delete the connection. This happens when a pod is unreachable, a gateway returns an error, or no pod confirms. A stopped gateway (0 replicas) and an environment without a deploy address do not cause it.
+
+```json
+{
+  "status": "FAILURE",
+  "errorKey": "lifecycleConflict",
+  "message": "error.lifecycleConflict",
+  "params": {
+    "reason": "AssetLifecycle.deleteUndeployFailed",
+    "project": "MyProject",
+    "connection": "my-email-connection",
+    "deploymentResult": {
+      "success": false,
+      "responseTime": 3120,
+      "detailList": [
+        {
+          "envName": "production",
+          "podName": "worker-0",
+          "podIp": "10.0.0.11",
+          "success": true,
+          "responseTime": 120
+        },
+        {
+          "envName": "production",
+          "podName": "worker-1",
+          "podIp": "10.0.0.12",
+          "success": false,
+          "detail": "The target server failed to respond",
+          "responseTime": 3000
+        },
+        {
+          "envName": "test",
+          "success": false,
+          "detail": "No pod confirmed the undeploy"
+        }
+      ]
+    }
+  },
+  "correlationId": "7f1c9e2a-8f43-4d2e-9a11-6b5d0c3e2f77"
+}
+```
+
+`errorKey` is `lifecycleConflict` and `params.reason` is `AssetLifecycle.deleteUndeployFailed`. `params.deploymentResult.detailList` has one row for each pod, and `envName` names its environment. An environment where no pod confirmed the undeploy has one failed row with no pod. See the [Common Contract](/api-reference/apiops-common-contract#error-response).
+
+The pods that confirmed the undeploy stay undeployed, and the connection stays. This call has no `force` parameter. To delete the record anyway, send the same request again with the query parameter `withoutGatewayConfirmation=true`. The undeploy is still sent to the gateways first, the gateways that do not confirm it are logged, and the record is deleted; those gateways keep serving it until they restart. The parameter needs the same permission as the delete. Otherwise retry the call when the gateways are reachable.
+
+**Breaking change in 2027.01.0**: Before, a failed undeploy did not stop the delete. Handle `409` in your CI/CD scripts.
+
 ## cURL Example
 
 ```bash
 curl -X DELETE \
-  "https://demo.apinizer.com/apiops/projects/MyProject/connections/my-email-connection/" \
+  "https://demo.apinizer.com/apiops/projects/MyProject/connections/my-email-connection" \
   -H "Authorization: Bearer YOUR_TOKEN"
 ```
 
@@ -106,7 +180,7 @@ This endpoint does not require a request body.
 ## Notes and Warnings
 
 - **Permanent Deletion**: Connection deletion is permanent and cannot be undone
-- **Dependencies**: Ensure no policies or other components are using the connection before deletion
+- **Dependencies**: A connection that other records use is refused with `400`. Remove the connection from those records first
 - **Case Sensitivity**: Connection names are case-insensitive
 - **Deployment**: Connection is automatically removed from workers if it was deployed
 - **References**: If other connections reference this connection, those references may break
