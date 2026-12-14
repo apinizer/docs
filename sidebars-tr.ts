@@ -91,6 +91,19 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Ajanlar",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "ai-gateway/ajanlar",
+        "ai-gateway/ajan-sekmeleri",
+        "ai-gateway/ajan-anahtarlari-ve-baglanti",
+        "ai-gateway/ajan-calistirmalari-ve-kesif",
+        "ai-gateway/ajan-becerileri"
+      ]
+    },
+    {
+      "type": "category",
       "label": "Çok-Modaliteli Uç Noktalar",
       "collapsed": false,
       "collapsible": true,
@@ -936,6 +949,7 @@ const sidebars: SidebarsConfig = {
         "api-portal/api-multi-portal-kullanimi",
         "api-portal/gorunum-tema",
         "api-portal/api-urunu",
+        "api-portal/agent-urunleri",
         "api-portal/api-katalog",
         "api-portal/api-urun-kategorileri",
         "api-portal/sss",
