@@ -182,6 +182,13 @@ const config: Config = {
           href: 'https://apinizer.com',
           label: 'Web Sitesi',
           position: 'right',
+          className: 'navbar__website--tr',
+        },
+        {
+          href: 'https://apinizer.com',
+          label: 'Website',
+          position: 'right',
+          className: 'navbar__website--en',
         },
         {
           href: 'https://demo.apinizer.com/',
