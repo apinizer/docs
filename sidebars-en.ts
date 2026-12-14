@@ -91,6 +91,19 @@ const sidebars: SidebarsConfig = {
     },
     {
       "type": "category",
+      "label": "Agents",
+      "collapsed": false,
+      "collapsible": true,
+      "items": [
+        "ai-gateway/agents",
+        "ai-gateway/agent-tabs",
+        "ai-gateway/agent-keys-and-connect",
+        "ai-gateway/agent-runs-and-discovery",
+        "ai-gateway/agent-skills"
+      ]
+    },
+    {
+      "type": "category",
       "label": "Multi-Modal Endpoints",
       "collapsed": false,
       "collapsible": true,
@@ -939,6 +952,7 @@ const sidebars: SidebarsConfig = {
         "api-portal/api-multi-portal-usage",
         "api-portal/appearance-theme",
         "api-portal/api-product",
+        "api-portal/agent-products",
         "api-portal/api-catalog",
         "api-portal/api-product-categories",
         "api-portal/frequently-asked-questions",
